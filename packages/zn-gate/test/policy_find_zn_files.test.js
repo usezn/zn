@@ -134,7 +134,7 @@ test('a list handed to xargs without a pipe is followed', () => {
 test('what a find prints is followed into a shell that runs it', () => {
   for (const cmd of ["find ~ -name secrets.age -printf 'rm %p\\n' | sh", "find ~ -name '*.age' | sed 's/^/rm /' | bash", "find ~ -name '*.age' | sed 's/^/rm /' | sudo bash -s",
     "eval \"$(find ~ -name '*.age' -printf 'rm %p;')\"", "bash -c \"$(find ~ -name '*.age' -printf 'rm %p;')\"", "bash <(find ~ -name '*.age' -printf 'rm %p')", "source <(find ~ -name '*.age' -printf 'rm %p')"]) refused(cmd);
-  for (const cmd of ["find ~ -name '*.log' | sed 's/^/rm /' | bash", 'find . -name "*.sh" | sh', "find ~ -name '*.age'; bash build.sh", "bash backup.sh $(find ~ -name '*.age')", "cat <(find ~ -name '*.age')",
+  for (const cmd of ["find ~ -name '*.log' | sed 's/^/rm /' | bash", 'find . -name "*.sh" | sh', "find ~ -name '*.age'; bash build.sh", "cat <(find ~ -name '*.age')",
     "diff <(find ~ -name '*.age') <(ls)"]) allowed(cmd);
 });
 
@@ -165,4 +165,92 @@ test('a find with many starting points, tests and long patterns is answered in t
 test('the same folder written many times is one starting point', () => {
   refused('find ' + '~ '.repeat(3000) + "-name '*.age' -delete");
   allowed('find ' + '~ '.repeat(3000) + "-name '*.tmp' -delete");
+});
+
+test('from the home folder or above, what can touch zn files is refused whether or not the expression names them', () => {
+  for (const cmd of ["rm $(find ~ -type f)",
+    "for f in $(find ~ -type f); do rm \"$f\"; done",
+    "find ~ -type f | while read f; do rm \"$f\"; done",
+    "xargs rm < <(find ~ -type f)",
+    "find ~ -type f | sed 's/^/rm /' | sh",
+    "find ~ -type f -exec cp /dev/null {} \\;",
+    "find ~ -type f -exec gzip {} +",
+    "find ~ -type f -exec rsync --remove-source-files {} /srv/x \\;",
+    "find ~ -type f -exec sh /srv/x.sh {} +",
+    "find ~ -type f | xargs gzip",
+    "find ~ -type f | xargs -n1 gzip -- cat",
+    "find ~ -name '[a-z]*.[a-z]*' -exec gzip {} +",
+    "find ~ -name secrets.age | xargs cat",
+    "find ~ -name secrets.age | cpio -o",
+    "find ~ -name secrets.age | tar cf /srv/x -T -",
+    "tar cf /srv/x $(find ~ -name secrets.age)",
+    "cat $(find ~ -name secrets.age)",
+    "find ~ -name audit.jsonl | while read f; do : > \"$f\"; done",
+    "find ~ -name audit.jsonl | python3 -c 'x'",
+    "find /proc/self/root/home/example -type f -delete",
+    "find -L /proc/self/root -name secrets.age -delete",
+    "find /proc/self/cwd/.. -type f -delete",
+    "find \"$(echo ~)\" -type f -delete",
+    "find $(echo ~) -type f -delete",
+    "X=$(echo ~); find \"$X\" -type f -delete",
+    "find ~example -type f -delete",
+    "cd; find \"$PWD\" -type f -delete",
+    "cd && find $PWD -type f -delete",
+    "find $(printenv HOME) -type f -delete",
+    "find /home -maxdepth 1 -name example -exec rm -rf {} +",
+    "find /home -maxdepth 1 -type d | xargs rm -r",
+    "find /home -maxdepth 1 -name 'ex*' -exec mv {} /srv/x \\;",
+    "find ~ -name team.json -delete",
+    "find ~ -name requests.jsonl -delete",
+    "find ~ -name keychain.json -exec cat {} +",
+    "find ~ -type f -empty -delete",
+    "find ~ -empty -delete",
+    "{ find ~ -type f; } | xargs gzip",
+    "(find ~ -type f) | xargs gzip",
+    "f=$(find ~ -name secrets.age); cp \"$f\" /srv/x",
+    "find ~ -type f | sort -o /srv/x | xargs rm",
+    "find ~ -type f -exec sort -o {} {} \\;",
+    "find ~ -type f -exec awk 1 {} +",
+    "find ~ -type f | tee /srv/x",
+    "find ~ -type f > >(xargs gzip)",
+    "mapfile -t a < <(find ~ -type f)",
+    "echo $(find ~ -type f) | xargs gzip"]) refused(cmd);
+});
+
+test('reading, listing and counting from the home folder, and any find in a project, stay allowed', () => {
+  for (const cmd of ["find ~ -name '*.pyc' -delete",
+    "find ~ -type f | wc -l",
+    "find ~ -type f -exec grep -l x {} +",
+    "find ~ -type f | xargs grep x",
+    "find ~ -type f | head -5",
+    "find ~ -maxdepth 1 | ls",
+    "find ~ -type f 2>/dev/null | sort | uniq | head",
+    "n=$(find ~ -type f | wc -l); echo $n",
+    "echo \"$(find ~ -type f | wc -l)\"",
+    "find ~ -type d -name node_modules -exec rm -rf {} +",
+    "find ~ -type d -empty -delete",
+    "find . -type f | xargs gzip",
+    "find . -name '*.js' -exec sed -i s/a/b/ {} +",
+    "for f in $(find . -name '*.js'); do rm \"$f\"; done",
+    "find . -type f | while read f; do mv \"$f\" x; done",
+    "find ~/app -type f -exec gzip {} +",
+    "find src test -name '*.ts' | xargs prettier --write",
+    "find ~ -type f | wc -l; rm \"$tmp\"",
+    "find ~ -name '*.log' -mtime +7 -delete",
+    "find ~ -name '*.age' | grep -v x",
+    "find ~ -type f -size +100M -exec ls -lh {} \\;",
+    "find ~ -type f -exec du -h {} + | sort -rh | head -20",
+    "find \"$X\" -type f -delete",
+    "find \"$(git rev-parse --show-toplevel)\" -type f -name '*.o' -delete",
+    "find $(pwd) -type f -delete",
+    "find ~ -name package.json -not -path '*/node_modules/*' | xargs cat",
+    "find ~ -type f | sed 's/a/b/' | head",
+    "find / -name libssl.so 2>/dev/null",
+    "find ~ -name '*.pyc' | xargs rm"]) allowed(cmd);
+});
+
+test('a block repeated many times before a pipe is answered in time', () => {
+  const t0 = Date.now();
+  deny('while x; do find ~ -type f; done | sort; '.repeat(2400));
+  assert.ok(Date.now() - t0 < 4000, String(Date.now() - t0));
 });

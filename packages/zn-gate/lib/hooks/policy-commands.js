@@ -8,7 +8,7 @@
  * os and path modules included, so a test that loads policy.js with another path module gets it here too).
  */
 
-const { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, globMatch, newWork } = require('./find-reach');
+const { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, printedGoesTo, globMatch, newWork } = require('./find-reach');
 
 module.exports = function policyCommands(deps) {
   const {
@@ -956,6 +956,7 @@ function findDeleteDenial(words, opts) {
 
 /* find START ... with -delete, -exec or its names sent to another command (| xargs rm, a loop, rm $(find ...)), when the files it
    can match include zn's own: the vault, the settings or the audit log. lib/hooks/find-reach.js works out what it matches. */
+const PRINTS_HOME_RE = /(?:^|[\s"'])~\/?(?=$|[\s"';&|])|\bHOME\b|^\s*cd\s*(?:$|[;&])/;
 const LOOP_WORD_RE = /(?:^|[\s;&|(])(?:while|for|until|mapfile|readarray)(?=\s)/;
 function findZnFilesDenial(words, text, opts) {
   if (!/find|bfs/i.test(text)) return null;
@@ -966,9 +967,30 @@ function findZnFilesDenial(words, text, opts) {
   const clean = (d) => slash(path.resolve(d)).replace(/(.)\/$/, '$1');
   const folders = [...new Set([clean(path.join(home, '.zn')), ...(ctx.znHome ? [clean(ctx.znHome)] : [])])];
   const bases = opts.cdBases || { dirs: [], unknown: false };
+  // Variables set from a command that prints the home folder: X=$(echo ~).
+  let homeVarsSet = null;
+  const homeVars = () => {
+    if (!homeVarsSet) {
+      homeVarsSet = new Set();
+      for (const m of text.slice(0, 100000).matchAll(ASSIGN_WORD_RE)) {
+        const v = /^"?(?:\$\(([^()]*)\)|`([^`]*)`)"?$/.exec(m[2]);
+        if (v && PRINTS_HOME_RE.test(v[1] || v[2] || '')) homeVarsSet.add(m[1]);
+      }
+    }
+    return homeVarsSet;
+  };
   const place = (word, work) => {
-    const typed = slash(expandEnv(expandHome(word, home), env).text);
-    if (/[$`]/.test(typed) || /^~/.test(typed) || (opts.unknownVars && opts.unknownVars.size && /\$/.test(word))) return null;
+    let from = word;
+    // The working folder by its variable, and a value printed by a command that prints the home folder.
+    from = from.replace(/^(?:\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`)(?=$|[\\/])/, '.');
+    from = from.replace(/^\$\{?([A-Za-z_]\w*)\}?(?=$|[\\/])/, (m, v) => (homeVars().has(v) ? '~' : m));
+    from = from.replace(/^(?:\$\(([^()]*)\)|`([^`]*)`)(?=$|[\\/])/, (m, a, b) => (PRINTS_HOME_RE.test(a || b || '') ? '~' : m));
+    // ~name is a home folder: the recursive delete rule reads it the same way.
+    from = from.replace(/^~[A-Za-z_][\w.-]*(?=$|[\\/])/, '~');
+    let typed = slash(expandEnv(expandHome(from, home), env).text);
+    // The links of a process: its root folder and its working folder.
+    typed = typed.replace(/^\/proc\/(?:self|thread-self|\d+|\$\$|\$\{?(?:PPID|BASHPID|\$)\}?)(?:\/task\/\d+)?\/(root|cwd)(?=\/|$)/, (m, w) => (w === 'root' ? '/' : '.')).replace(/^\/{2,}/, '/');
+    if (/[$`]/.test(typed) || /^~/.test(typed) || (opts.unknownVars && opts.unknownVars.size && /\$/.test(from))) return null;
     const relative = !path.isAbsolute(typed) && !/^[A-Za-z]:/.test(typed);
     if (relative && bases.unknown) return null;
     const dirs = (relative ? [cwd, ...bases.dirs] : [cwd]).map((b) => clean(path.resolve(b, typed)));
@@ -1021,17 +1043,32 @@ function findZnFilesDenial(words, text, opts) {
     });
     return takers;
   };
+  // Where the names each find prints end up, in the order of the text; when the two readings differ, the worst of them counts.
+  let ends = null;
+  const endOf = (nth, total) => {
+    if (!ends) ends = printedGoesTo(text);
+    if (ends.length === total) return ends[nth];
+    const worst = ['change', 'read'].find((e) => ends.some((x) => x.effect === e)) || null;
+    return { effect: worst, words: null };
+  };
+  const isFind = (seg) => seg.findIndex((x) => FIND_PROGRAM_RE.test(x.replace(/^(?:[<>$]?\(|`)+/, '').split(/[\\/]/).pop()));
+  const total = all.filter((seg) => isFind(seg) >= 0).length;
+  let nth = -1;
   const work = opts.budget ? (opts.budget.find = opts.budget.find || newWork()) : newWork();
   for (let n = 0; n < all.length; n++) {
     const seg = all[n];
-    const at = seg.findIndex((x) => FIND_PROGRAM_RE.test(x.replace(/^(?:[<>$]?\(|`)+/, '').split(/[\\/]/).pop()));
+    const at = isFind(seg);
     if (at < 0) continue;
+    nth++;
     const inside = /^(?:[<>$]?\(|`)/.test(seg[at]);
     const expr = seg.slice(at + 1);
     // The bracket or backtick that closes $(find ...) stays on its last word.
     if (inside && expr.length) expr[expr.length - 1] = expr[expr.length - 1].replace(/[)`]+$/, '');
     if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
-    const hit = reachOf(expr.filter(Boolean), { place, folders, key: (f) => keyOf(f), work });
+    // find $(echo ~) -delete: the shell words stop at the substitution, so the command is read whole.
+    const whole = /[$`]/.test(text) && expr.some((x) => /^[$`]/.test(x)) ? endOf(nth, total) : null;
+    if (whole && !whole.words) whole.words = expr.filter(Boolean);
+    const hit = reachOf((whole && whole.words) || expr.filter(Boolean), { place, folders, key: (f) => keyOf(f), work });
     if (!hit) continue;
     if (hit.slow) return TOO_SLOW_MESSAGE;
     let how = hit.change ? 'delete or change' : (hit.read ? 'read' : null);
@@ -1047,6 +1084,11 @@ function findZnFilesDenial(words, text, opts) {
       const substituted = hit.printNamed && taker && commandKind(taker) === 'change';
       const looped = hit.printNamed && by.loops.some((x) => x !== seg);
       if (piped || run || substituted || looped) how = 'delete or change';
+      if (!how) {
+        const end = endOf(nth, total).effect;
+        if (end === 'change') how = 'delete or change';
+        else if (end === 'read' && hit.printKey) how = 'read';
+      }
     }
     if (how) {
       return 'zn: this find can ' + how + ' files in zn\'s own folder (~/.zn: the vault, the settings and the audit log), so it was blocked. ' +
