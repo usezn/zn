@@ -31,6 +31,13 @@ test('the names a find prints are followed into xargs, a loop and a substitution
     "echo \"$(find ~ -name '*.age' -delete)\""]) refused(cmd);
 });
 
+test('an option of sudo or xargs that takes a value does not hide the command after it', () => {
+  for (const cmd of ['find ~ -type f -exec sudo -u root rm {} +', "find ~ -name '*.age' | xargs -I {} rm {}", "find ~ -name '*.age' | xargs -I{} sh -c 'rm {}'",
+    "find ~ -name '*.age' -print0 | xargs -0 -n 1 -P 4 rm", "find ~ -name '*.age' | sudo -u root xargs rm", 'find ~ -name identity.age -exec sudo -u root cat {} +']) refused(cmd);
+  allowed("find . -name '*.pyc' | xargs -I {} rm {}");
+  allowed("find ~ -name '*.age' | xargs -I {} ls {}");
+});
+
 test('the starting point is read like the shell and find read it', () => {
   for (const start of ['$HOME', '"$HOME"', '~/', '/home', '../', '-L ~', '-H -O3 ~', '~/app ~', '~/*', '~/.*', '/home/*', '$SOMEWHERE']) refused(`find ${start} -name '*.age' -delete`);
   refused("cd ~ && find . -name '*.age' -delete");
@@ -89,6 +96,9 @@ test('commandKind reads through wrappers', () => {
   assert.equal(commandKind(['env', 'A=1', '/bin/rm', '{}']), 'change');
   assert.equal(commandKind(['sed', '-i', 's/a/b/', '{}']), 'change');
   assert.equal(commandKind(['sed', '-n', '1p', '{}']), 'read');
+  assert.equal(commandKind(['sudo', '-u', 'root', 'rm', '{}']), 'change');
+  assert.equal(commandKind(['xargs', '-I', '{}', 'rm', '{}']), 'change');
+  assert.equal(commandKind(['xargs', '-I', '{}', 'ls', '{}']), 'list');
   assert.equal(commandKind(['ls', '{}']), 'list');
   assert.equal(commandKind(['mytool', '{}']), 'other');
 });

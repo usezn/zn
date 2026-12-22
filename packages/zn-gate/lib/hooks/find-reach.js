@@ -38,13 +38,21 @@ const NO = 0; const MAYBE = 1; const YES = 2;
 
 const baseName = (w) => String(w || '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
 
+const isKnown = (w) => [CHANGERS, LISTERS, READERS, SHELLS].some((set) => set.has(baseName(w)));
+
 /** What a command does with the files it is given: 'change', 'read', 'list' or 'other'. */
 function commandKind(words) {
   let k = 0;
+  let option = false;
   for (; k < words.length; k++) {
     const w = words[k];
-    if (w.startsWith('-') || /^[A-Za-z_]\w*=/.test(w) || /^\d+[smhd]?$/.test(w) || WRAPPERS.has(baseName(w))) continue;
-    break;
+    if (w.startsWith('-')) option = true;
+    else if (!/^[A-Za-z_]\w*=/.test(w) && !/^\d+[smhd]?$/.test(w) && !WRAPPERS.has(baseName(w))) break;
+  }
+  // The word may be the value of a wrapper's option (sudo -u root rm, xargs -I {} rm {}): go on to the first command known here.
+  if (option && !isKnown(words[k])) {
+    const next = words.findIndex((w, n) => n > k && isKnown(w));
+    if (next > 0) k = next;
   }
   const name = baseName(words[k]);
   const rest = words.slice(k + 1);

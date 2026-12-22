@@ -1020,7 +1020,7 @@ function findZnFilesDenial(words, text, opts) {
     let how = hit.change ? 'delete or change' : (hit.read ? 'read' : null);
     if (!how && hit.print) {
       const others = all.filter((x) => x !== seg);
-      const piped = text.includes('|') && all.slice(n + 1).some((x) => /^(?:xargs|parallel)$/i.test(programBase(x[0] === 'sudo' ? x[1] : x[0])) && commandKind(x) === 'change');
+      const piped = text.includes('|') && all.slice(n + 1).some((x) => x.some((y) => /^(?:xargs|parallel)$/i.test(programBase(y))) && commandKind(x) === 'change');
       const taker = inside ? seg.slice(0, at) : owner.get(seg);
       const substituted = hit.printNamed && taker && commandKind(taker) === 'change';
       const looped = hit.printNamed && LOOP_WORD_RE.test(text) && others.some((x) => x.some((y) => /\$/.test(y)) && commandKind(x) === 'change');
