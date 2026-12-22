@@ -446,3 +446,80 @@ test('purge: with no vault files and a damaged settings file the keychain entry 
   assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
   assert.match(said.join('\n'), /keychain still holds a "zn" entry/);
 });
+
+// Permissions do not stop root, and Windows has no such modes.
+const NO_MODES = (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) && 'needs POSIX permissions and a normal user';
+
+for (const [name, rel, mode] of [
+  ['the vault folder', 'vault', 0], ['the vault folder, which lists its names only', 'vault', 0o400], ['a backup folder', 'vault-backup-20260101-100000', 0],
+  ['the vault folder inside a backup', path.join('vault-backup-20260101-100000', 'vault'), 0], ['the run folder', 'run', 0],
+]) {
+  test('purge: ' + name + ' cannot be read: nothing is deleted, and purge says why', { skip: NO_MODES }, async (t) => {
+    const s = setup(t);
+    s.fill();
+    const before = tree(s.znHome);
+    const dir = path.join(s.znHome, rel);
+    fs.chmodSync(dir, mode);
+    const said = [];
+    let code;
+    try {
+      code = await purge.purgeVault({}, person({ ask: async () => purge.PHRASE, out: (l) => said.push(l) }));
+    } finally { fs.chmodSync(dir, 0o700); }
+    assert.equal(code, 1);
+    assert.deepEqual(tree(s.znHome), before);
+    assert.ok(said.includes('  - ' + dir), said.join('\n'));
+    assert.match(said.join('\n'), /Nothing was purged/);
+    assert.doesNotMatch(said.join('\n'), /Purged:|no vault here/);
+  });
+}
+
+test('purge: the only thing left is a backup that cannot be read: it does not say there is no vault', { skip: NO_MODES }, async (t) => {
+  const s = setup(t);
+  s.put(path.join('vault-backup-20260101-100000', 'vault', 'secrets.age'), 'old secrets');
+  const dir = path.join(s.znHome, 'vault-backup-20260101-100000');
+  fs.chmodSync(dir, 0);
+  const said = [];
+  try {
+    assert.equal(await purge.purgeVault({}, person({ ask: async () => purge.PHRASE, out: (l) => said.push(l) })), 1);
+    assert.ok(purge.describe(purge.targets({}), {}).some((l) => l.startsWith(dir) && /cannot read/.test(l)), 'uninstall lists it');
+  } finally { fs.chmodSync(dir, 0o700); }
+  assert.doesNotMatch(said.join('\n'), /no vault here/);
+});
+
+test('removeAll: a folder that cannot be read counts as left, and the keychain key is kept', { skip: NO_MODES }, async (t) => {
+  const s = setup(t);
+  s.fill('macos');
+  const saved = keychain._native.macos.remove;
+  const removed = [];
+  keychain._native.macos.remove = () => { removed.push('macos'); return true; };
+  t.after(() => { keychain._native.macos.remove = saved; });
+  const dir = path.join(s.znHome, 'vault-backup-20260101-100000');
+  fs.chmodSync(dir, 0);
+  let r;
+  try { r = await purge.removeAll({}); } finally { fs.chmodSync(dir, 0o700); }
+  assert.deepEqual(r.left, [dir]);
+  assert.equal(r.key, 'kept');
+  assert.deepEqual(removed, []);
+});
+
+test('purge deletes what an interrupted save left, and leaves other files in the vault folder alone', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const tmp = ['secrets.age', 'identity.age', 'keychain.json', MAP].map((n) => s.put(path.join('vault', n + '.4321.' + 'a'.repeat(12) + '.tmp'), 'half written'));
+  const other = s.put(path.join('vault', 'notes.txt'), 'not from zn');
+  const said = [];
+  assert.equal(await purge.purgeVault({}, person({ ask: async () => purge.PHRASE, out: (l) => said.push(l) })), 0);
+  for (const f of tmp) {
+    assert.equal(fs.existsSync(f), false, f);
+    assert.ok(said.includes('  - ' + f + '  (temporary file of an interrupted save)'), 'listed before the question: ' + f);
+  }
+  assert.equal(fs.readFileSync(other, 'utf8'), 'not from zn');
+});
+
+test('purge: a second run after an interrupted one deletes the rest', async (t) => {
+  const s = setup(t);
+  s.fill();
+  for (const rel of [path.join('vault', 'keychain.json'), path.join('vault', 'secrets.age'), 'audit.jsonl']) fs.unlinkSync(path.join(s.znHome, rel));
+  assert.equal(await purge.purgeVault({}, person({ ask: async () => purge.PHRASE })), 0);
+  assert.deepEqual(s.left(), []);
+});

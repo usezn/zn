@@ -177,7 +177,7 @@ async function plan(opts = {}) {
     wrapped: wrappedConfigs(opts.envList),
     shadowed: shadowedFiles(cwd),
     canary: canaryRecorded(vaultOpts, opts, home),
-    vault: { exists: found.files.length > 0, home: store.paths(vaultOpts).home, lines: purge.describe(found, vaultOpts) },
+    vault: { exists: found.files.length > 0 || found.unread.length > 0, home: store.paths(vaultOpts).home, lines: purge.describe(found, vaultOpts) },
     vaultOpts,
     launchers,
   };

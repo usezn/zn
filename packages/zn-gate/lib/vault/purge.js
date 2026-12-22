@@ -44,14 +44,33 @@ function kindOf(rel) {
   return 'file';
 }
 
-function walk(dir, acc, dirs) {
-  let names = [];
-  try { names = fs.readdirSync(dir); } catch (err) { return acc; }
-  for (const n of names) {
+// What store.writePrivateFile leaves next to a file when it is interrupted: <file>.<pid>.<12 hex digits>.tmp
+const TMP_RE = /^(?:secrets\.age|identity\.age|keychain\.json|[0-9a-f]{32}\.age)\.\d+\.[0-9a-f]{12}\.tmp$/;
+
+const absent = (err) => !!err && (err.code === 'ENOENT' || err.code === 'ENOTDIR');
+
+/** The names in a folder. A folder that is there and cannot be read goes on the `unread` list. */
+function namesIn(dir, unread) {
+  try { return fs.readdirSync(dir); } catch (err) {
+    if (!absent(err)) unread.add(dir);
+    return [];
+  }
+}
+
+/** lstat of a name just listed in `dir`, or null. A folder that lists its names and refuses the rest is unread too. */
+function lstatIn(dir, name, unread) {
+  try { return fs.lstatSync(path.join(dir, name)); } catch (err) {
+    if (!absent(err)) unread.add(dir);
+    return null;
+  }
+}
+
+function walk(dir, acc, dirs, unread) {
+  for (const n of namesIn(dir, unread)) {
     const f = path.join(dir, n);
-    let st;
-    try { st = fs.lstatSync(f); } catch (err) { continue; }
-    if (st.isDirectory()) { if (dirs) dirs.push(f); walk(f, acc, dirs); } else acc.push(f);
+    const st = lstatIn(dir, n, unread);
+    if (!st) continue;
+    if (st.isDirectory()) { if (dirs) dirs.push(f); walk(f, acc, dirs, unread); } else acc.push(f);
   }
   return acc;
 }
@@ -72,11 +91,12 @@ function lstatOf(f) {
 
 /**
  * Everything purge would delete: { files: [{ path, kind }], dirs: [backup folders, deepest first],
- * backend }. A symbolic link is listed as the link itself and never followed: a `vault` or `run`
+ * backend, unread: [folders that are there and cannot be read, so nobody knows what they hold] }. A symbolic link is listed as the link itself and never followed: a `vault` or `run`
  * folder that is a link is deleted as a link, and the folder it points to is not read or touched.
  */
 function targets(opts) {
   const p = store.paths(opts);
+  const unread = new Set();
   const vaultSt = lstatOf(p.vaultDir);
   // True when `vault` is a link or a plain file instead of a folder (it is deleted as such, never followed).
   const vaultLink = !!(vaultSt && !vaultSt.isDirectory());
@@ -86,26 +106,24 @@ function targets(opts) {
   if (vaultLink) files.push({ path: p.vaultDir, kind: vaultSt.isSymbolicLink() ? LINK_KIND : 'file in place of the vault folder' });
   // A link in place of one of the vault's own files (or of the audit log) is deleted as a link too.
   if (vaultSt && vaultSt.isDirectory()) {
-    let names = [];
-    try { names = fs.readdirSync(p.vaultDir); } catch (err) { /* unreadable: the second look reports it */ }
-    for (const n of names) {
-      if (!(Object.prototype.hasOwnProperty.call(KIND, n) || /^[0-9a-f]{32}\.age$/.test(n))) continue;
+    for (const n of namesIn(p.vaultDir, unread)) {
+      const tmp = TMP_RE.test(n);
+      if (!(tmp || Object.prototype.hasOwnProperty.call(KIND, n) || /^[0-9a-f]{32}\.age$/.test(n))) continue;
       const f = path.join(p.vaultDir, n);
-      const st = lstatOf(f);
+      const st = lstatIn(p.vaultDir, n, unread);
       if (st && st.isSymbolicLink()) files.push({ path: f, kind: LINK_KIND });
+      else if (tmp && st && st.isFile()) files.push({ path: f, kind: 'temporary file of an interrupted save' });
     }
   }
   const auditSt = lstatOf(p.auditFile);
   if (auditSt && auditSt.isSymbolicLink()) files.push({ path: p.auditFile, kind: LINK_KIND });
   const dirs = [];
-  let names = [];
-  try { names = fs.readdirSync(p.home); } catch (err) { /* no zn folder */ }
-  for (const n of names.filter((x) => BACKUP_RE.test(x)).sort()) {
+  for (const n of namesIn(p.home, unread).filter((x) => BACKUP_RE.test(x)).sort()) {
     const d = path.join(p.home, n);
-    let st;
-    try { st = fs.lstatSync(d); } catch (err) { continue; }
+    const st = lstatIn(p.home, n, unread);
+    if (!st) continue;
     if (!st.isDirectory()) { files.push({ path: d, kind: 'backup' }); continue; }
-    for (const f of walk(d, [], dirs)) files.push({ path: f, kind: 'backup (' + n + ')' });
+    for (const f of walk(d, [], dirs, unread)) files.push({ path: f, kind: 'backup (' + n + ')' });
     dirs.push(d);
   }
   // The run folder holds a few plain files (the session key and the daemon's socket or pipe name): its first level only.
@@ -113,11 +131,9 @@ function targets(opts) {
   if (runSt && !runSt.isDirectory()) {
     files.push({ path: p.runDir, kind: runSt.isSymbolicLink() ? LINK_KIND : 'file' });
   } else if (runSt) {
-    let runNames = [];
-    try { runNames = fs.readdirSync(p.runDir).sort(); } catch (err) { /* unreadable: the second look reports it */ }
-    for (const n of runNames) {
+    for (const n of namesIn(p.runDir, unread).sort()) {
       const f = path.join(p.runDir, n);
-      const st = lstatOf(f);
+      const st = lstatIn(p.runDir, n, unread);
       if (!st || st.isDirectory()) continue;
       files.push({ path: f, kind: n === 'session.key' ? 'session key' : 'daemon runtime file' });
     }
@@ -136,7 +152,7 @@ function targets(opts) {
       meta = m ? 'ok' : 'absent';
     } catch (err) { meta = 'damaged'; probe = probeNative(); }
   }
-  return { files, dirs: dirs.sort((a, b) => b.length - a.length), backend, probe, vaultLink, meta };
+  return { files, dirs: dirs.sort((a, b) => b.length - a.length), backend, probe, vaultLink, meta, unread: [...unread] };
 }
 
 /** Is the folder holding this file inside the zn folder, once links are resolved? */
@@ -167,7 +183,7 @@ function unlinkGone(f, home) {
 
 /**
  * Delete everything targets() lists. Files first, the vault key last: if a file cannot be
- * removed the key stays, so what is left still opens. Returns
+ * removed, or a folder cannot be read, the key stays, so what is left still opens. Returns
  * { removed: [paths], left: [paths still there], key: 'none'|'removed'|'kept'|'unconfirmed'|'left', backend }.
  */
 async function removeAll(opts) {
@@ -176,6 +192,7 @@ async function removeAll(opts) {
   const left = [];
   const home = store.paths(opts).home;
   for (const f of t.files) (unlinkGone(f.path, home) ? removed : left).push(f.path);
+  left.push(...t.unread);
   let key = 'none';
   let keyReason = null;
   if (left.length) {
@@ -198,7 +215,8 @@ async function removeAll(opts) {
   for (const d of t.dirs) { try { fs.rmdirSync(d); } catch (err) { /* checked below */ } }
   for (const d of [p.runDir, p.vaultDir]) { try { fs.rmdirSync(d); } catch (err) { /* not empty or gone */ } }
   // Look again: what is still on disk counts, whatever each call said.
-  for (const f of targets(opts).files) if (!left.includes(f.path)) left.push(f.path);
+  const after = targets(opts);
+  for (const f of [...after.files.map((x) => x.path), ...after.unread]) if (!left.includes(f)) left.push(f);
   for (const d of t.dirs) if (fs.existsSync(d) && !left.includes(d)) left.push(d);
   // No backend known: say why no keychain entry was looked for, from what targets() saw before the
   // files went. Read-only: nothing is deleted here, and never through a vault link.
@@ -244,6 +262,12 @@ async function purgeVault(opts, io) {
     tty.requireHuman('zn vault purge', i);
   }
   const t = targets(o);
+  if (t.unread.length) {
+    out('zn cannot read these folders, so it cannot tell what is in them:');
+    for (const d of t.unread) out('  - ' + d);
+    out('Nothing was purged. Fix their permissions and run `' + zn('vault purge') + '` again.');
+    return 1;
+  }
   if (!t.files.length) {
     out('There is no vault here to purge. Nothing was changed.');
     const note = keyNote(t);
@@ -302,6 +326,7 @@ function describe(t, opts) {
   for (const [name, k] of [...backups].sort((a, b) => a[0].localeCompare(b[0]))) {
     lines.push(path.join(home, name) +'  (backup made by `zn vault reset`, ' + k.n + ' file' + (k.n === 1 ? '' : 's') + ')');
   }
+  for (const d of t.unread || []) lines.push(d + '  (folder zn cannot read, so it cannot tell what is in it)');
   if (t.backend && t.backend !== 'passphrase') lines.push('the vault key in your ' + t.backend + ' keychain');
   return lines;
 }
