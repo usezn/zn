@@ -551,7 +551,7 @@ fn view_spans(text: &str, log: bool) -> Vec<(usize, usize)> {
     merge(out)
 }
 
-/// Sorted spans with the overlapping ones merged, so `replace_spans` never sees an overlap.
+/// Sorted spans with the overlapping ones merged, so no span overlaps another.
 fn merge(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     spans.sort_unstable();
     let mut out: Vec<(usize, usize)> = Vec::with_capacity(spans.len());

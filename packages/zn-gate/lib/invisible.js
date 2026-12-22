@@ -13,7 +13,9 @@ const BMP_CLASS = '\\u200B-\\u200D\\u2060\\uFEFF\\u00AD\\uFE00-\\uFE0F\\u061C\\u
 const ASTRAL_CLASS = '\\u{E0000}-\\u{E007F}\\u{E0100}-\\u{E01EF}';
 
 // CONTROL_CLASS: the C0 control characters except the whitespace ones (tab, line feed, vertical tab, form feed,
-// carriage return) and ESC (U+001B, which starts the ANSI sequences the rules strip next). A secret split by one
+// carriage return) and ESC (U+001B). ESC is kept here on purpose: whole ANSI sequences (ESC plus their
+// parameters and final letter) are removed by ANSI_ESCAPE_RE in lib/rules.js, because removing only the ESC would
+// leave "[31m" glued to the text. A secret split by one
 // of them (a NUL inside a key) is the same value to the agent, so they are removed for matching like the invisible
 // ones. They are not part of BMP_CLASS: the audit and reach views list only characters that hide text from a reader.
 const CONTROL_CLASS = '\\u0000-\\u0008\\u000E-\\u001A\\u001C-\\u001F';

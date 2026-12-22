@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-22.3
+RULES_VERSION: 2026-12-22.6
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -18,6 +18,7 @@ import math
 import os
 import re
 import sys
+import threading
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -53,7 +54,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-22.3"
+RULES_VERSION = "2026-12-22.6"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -317,7 +318,197 @@ SPLIT_KEY_REACH = 128
 # The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
 _SPLIT_KEY_ASSIGN_RE = _rc(r'[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))')
 NON_ASCII_RE = _rc(r'[^\x00-\x7f]')
-ANSI_ESCAPE_RE = _rc(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07')
+# Terminal escape sequences (ECMA-48), the same shapes as ANSI_ESCAPE_RE in rules.js.
+ANSI_ESCAPE_RE = _rc(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]{0,4096}(?:\x07|\x1b\\)|\x1b(?:[@-Z\\-_]|[ -/]+[0-~]|[=>78])|\u009b[0-?]*[ -/]*[@-~]|\u009d[^\x07\x1b\u009c\u009d]{0,4096}(?:\x07|\u009c)')
+# The same sequences for the secret rules, which also read an escape written as text (\u001b, \x1b, \033).
+# Known limits (same as rules.js): `git diff --color-words=.` and two colourings stacked on one line.
+_ESC_ANY = r'(?:\x1b|\\u001[bB]|\\x1[bB]|\\033)'
+SECRET_ANSI_RE = _rc(
+    r'(?:' + _ESC_ANY + r'\[|\u009b|\\u009[bB])[0-?]*[ -/]*[@-~]'
+    r'|(?:' + _ESC_ANY + r'\]|\u009d|\\u009[dD])[^\x07\x1b\u009c\u009d\\]{0,4096}(?:\x07|\u009c|\\u0007|\\u009[cC]|' + _ESC_ANY + r'\\{1,2})'
+    # A CSI with no final byte (cut off by the next escape, a control character or the end of the text), the
+    # two-byte escapes, then a lone ESC (or C1 introducer) that starts no complete sequence: removed from the views
+    # too, so they cannot split a key. An OSC with no terminator is read as a lone introducer.
+    r'|(?:' + _ESC_ANY + r'\[|\u009b|\\u009[bB])[0-?]*[ -/]*'
+    r'|' + _ESC_ANY + r'(?:[@\\^_]|[ -/]+[0-~]|[=>])'
+    r'|' + _ESC_ANY + r'|\u009b|\u009d|\\u009[bBdD]')
+ANSI_HINT_RE = _rc(r'[\x1b\u009b\u009d]|\\(?:u001[bB]|u009[bBdD]|x1[bB]|033)')
+# The characters that open an escape sequence (see the introducer-free view in _evaluate_body).
+INTRODUCER_RE = _rc(r'[\x1b\u009b\u009d]')
+# Complete CSI and OSC sequences only (see COMPLETE_SEQUENCE_RE in rules.js).
+COMPLETE_SEQUENCE_RE = _rc(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]{0,4096}(?:\x07|\x1b\\)|\u009b[0-?]*[ -/]*[@-~]|\u009d[^\x07\x1b\u009c\u009d]{0,4096}(?:\x07|\u009c)')
+# The earlier injection normalisation pattern (see LEGACY_ANSI_RE in rules.js).
+LEGACY_ANSI_RE = _rc(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07')
+
+
+# While `off` > 0 on this thread the matching views ignore escape sequences, as before they were handled (see
+# _run_chain and runChain in rules.js).
+_ESCAPE_VIEWS = threading.local()
+
+
+def _escapes_in(text: str) -> bool:
+    return getattr(_ESCAPE_VIEWS, 'off', 0) == 0 and ANSI_HINT_RE.search(text) is not None
+
+
+class _Tracked:
+    """A text through a chain of redaction steps (see tracked in rules.js): `runs` are the parts of `text` a step
+    wrote, as [out_start, out_end, src_start, src_end, detections] with the range of the original text each one
+    replaces; the characters between runs are copied from the original in order."""
+    __slots__ = ('text', 'runs', 'dets')
+
+    def __init__(self, text: str, runs: Optional[List[List[Any]]] = None, dets: Optional[List[Dict[str, Any]]] = None):
+        self.text = text
+        self.runs: List[List[Any]] = runs if runs is not None else []
+        self.dets: List[Dict[str, Any]] = dets if dets is not None else []
+
+
+def _src_at(runs: List[List[Any]], p: int, end: bool) -> int:
+    """The original offset of position `p` of a tracked text (see srcAt in rules.js)."""
+    lo, hi = 0, len(runs)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if (runs[mid][0] < p) if end else (runs[mid][0] <= p):
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo == 0:
+        return p
+    r = runs[lo - 1]
+    if end and p <= r[1]:
+        return r[3]
+    if not end and p < r[1]:
+        return r[2]
+    return r[3] + (p - r[1])
+
+
+def _split_runs(runs: List[List[Any]], edits: List[Tuple[int, int, str, Optional[Dict[str, Any]]]]) -> List[List[Any]]:
+    """The runs with every edit boundary that falls strictly inside one made a boundary between runs: the first piece
+    keeps the source range and detections, the others stand for an empty range at its end (see splitRuns in
+    rules.js), so no written text is ever left outside a run."""
+    if not runs:
+        return runs
+    cuts: List[int] = []
+    for start, end, _new, _det in edits:
+        cuts.append(start)
+        if end != start:
+            cuts.append(end)
+    out: List[List[Any]] = []
+    j = 0
+    for r in runs:
+        while j < len(cuts) and cuts[j] <= r[0]:
+            j += 1
+        frm = r[0]
+        first = True
+        jj = j
+        while jj < len(cuts) and cuts[jj] < r[1]:
+            p = cuts[jj]
+            jj += 1
+            if p <= frm:
+                continue
+            out.append([frm, p, r[2], r[3], r[4]] if first else [frm, p, r[3], r[3], []])
+            first = False
+            frm = p
+        out.append(r if first else [frm, r[1], r[3], r[3], []])
+    return out
+
+
+def _track_apply(st: _Tracked, edits: List[Tuple[int, int, str, Optional[Dict[str, Any]]]]) -> _Tracked:
+    """One step: `edits` (start, end, replacement, detection) are sorted, do not overlap and are ranges of st.text
+    (see applyEdits in rules.js)."""
+    if not edits:
+        return st
+    old = _split_runs(st.runs, edits)
+    parts: List[str] = []
+    runs: List[List[Any]] = []
+    dets = list(st.dets)
+    out_len = 0
+    last = 0
+    k = 0
+    for start, end, new, det in edits:
+        base = out_len
+        parts.append(st.text[last:start])
+        out_len += start - last
+        while k < len(old) and old[k][1] <= start:
+            r = old[k]
+            if r[0] >= last:
+                runs.append([r[0] - last + base, r[1] - last + base, r[2], r[3], r[4]])
+            k += 1
+        src_s = _src_at(old, start, False)
+        src_e = _src_at(old, end, True)
+        carried: List[Dict[str, Any]] = []
+        while k < len(old) and old[k][0] < end:
+            carried.extend(old[k][4])
+            k += 1
+        if det is not None:
+            carried.append(det)
+            dets.append(det)
+        runs.append([out_len, out_len + len(new), src_s, src_e, carried])
+        parts.append(new)
+        out_len += len(new)
+        last = end
+    base = out_len
+    parts.append(st.text[last:])
+    while k < len(old):
+        r = old[k]
+        if r[0] >= last:
+            runs.append([r[0] - last + base, r[1] - last + base, r[2], r[3], r[4]])
+        k += 1
+    return _Tracked(''.join(parts), runs, dets)
+
+
+def _run_chain(chain: Callable[[_Tracked], _Tracked], text: str) -> Tuple[str, List[Dict[str, Any]]]:
+    """Runs a redaction chain on a text. A text with escape sequences runs it with the escape views off (exactly as
+    before escape sequences were handled) and on, and the masked spans of both are united on the original text, so
+    the result never masks less than before (see runChain in rules.js)."""
+    if not isinstance(text, str) or not text:
+        return text, []
+    if not _escapes_in(text):
+        st = chain(_Tracked(text))
+        return st.text, st.dets
+    base = _without_escape_views(lambda: chain(_Tracked(text)))
+    fix = chain(_Tracked(text))
+    spans = []
+    for st, is_base in ((base, True), (fix, False)):
+        for r in st.runs:
+            spans.append((r[2], r[3], st.text[r[0]:r[1]], r[4], is_base))
+    spans.sort(key=lambda x: (x[0], -x[1], 0 if x[4] else 1))
+    parts: List[str] = []
+    detections: List[Dict[str, Any]] = []
+    last = 0
+    k = 0
+    while k < len(spans):
+        first = spans[k]
+        e = first[1]
+        base_dets: List[Dict[str, Any]] = []
+        fix_dets: List[Dict[str, Any]] = []
+        while k < len(spans) and (spans[k] is first or spans[k][0] < e):
+            e = max(e, spans[k][1])
+            (base_dets if spans[k][4] else fix_dets).extend(spans[k][3])
+            k += 1
+        if first[0] < last:
+            continue
+        parts.append(text[last:first[0]])
+        parts.append(first[2])
+        detections.extend(base_dets if base_dets else fix_dets)
+        last = e
+    parts.append(text[last:])
+    return ''.join(parts), detections
+
+
+def _without_escape_views(fn: Callable[[], Any]) -> Any:
+    """fn() with the escape views off: the redaction as it was before escape sequences were handled (for tests)."""
+    _ESCAPE_VIEWS.off = getattr(_ESCAPE_VIEWS, 'off', 0) + 1
+    try:
+        return fn()
+    finally:
+        _ESCAPE_VIEWS.off -= 1
+
+
+def _blank_escapes(text: str) -> str:
+    """The text with every escape sequence replaced by spaces of the same length (see blankEscapes in rules.js)."""
+    if not _escapes_in(text):
+        return text
+    return SECRET_ANSI_RE.sub(lambda m: ' ' * len(m.group(0)), text)
 # Hard caps for the Base64 smuggling check: above either one the command is blocked.
 MAX_B64_PAYLOADS = 16
 MAX_B64_DECODED_BYTES = 128 * 1024
@@ -971,22 +1162,23 @@ def _space_invisible(text: str) -> str:
     """The text with every invisible character replaced by one space (one per code point, so an index in the
     result is the same index in `text`). The view that catches an invisible character used as a space between
     two words (see spaceInvisible in lib/invisible.js)."""
-    return INVISIBLE_ASTRAL_RE.sub(' ', ZERO_WIDTH_RE.sub(' ', text))
+    return INVISIBLE_ASTRAL_RE.sub(' ', ZERO_WIDTH_RE.sub(' ', _blank_escapes(text)))
 
 
 # (text, its spaced view) as ONE tuple, replaced in a single assignment: a thread that reads it always gets a
 # text together with its own view, whatever other threads are doing.
-_SPACED_MEMO: Tuple[Optional[str], str] = (None, '')
+_SPACED_MEMO: Tuple[Optional[str], int, str] = (None, 0, '')
 
 
 def _spaced_view(text: str) -> str:
     """_space_invisible of the last text a rule was run on, so the many rules of one text build it once."""
     global _SPACED_MEMO
     memo = _SPACED_MEMO
-    if memo[0] is text:
-        return memo[1]
+    off = getattr(_ESCAPE_VIEWS, 'off', 0)
+    if memo[0] is text and memo[1] == off:
+        return memo[2]
     view = _space_invisible(text)
-    _SPACED_MEMO = (text, view)
+    _SPACED_MEMO = (text, off, view)
     return view
 
 
@@ -1074,15 +1266,24 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
     return out
 
 
-def invisible_view(text: str) -> Optional[Tuple[str, 'array[int]']]:
+def invisible_view(text: str, escapes: bool = True) -> Optional[Tuple[str, 'array[int]']]:
     """Text without invisible characters and the index map back to `text`
     (map[i] is the index of clean[i]; map[len(clean)] is len(text)). None when
     the text has no invisible character. See invisibleView in rules.js."""
     runs = [m.span() for m in ZERO_WIDTH_RE.finditer(text)] + [m.span() for m in INVISIBLE_ASTRAL_RE.finditer(text)]
+    if escapes and _escapes_in(text):
+        # Terminal escape sequences are not part of the value an agent reads: a color code inside or right before
+        # a secret must not hide it from the patterns (ESC is not in ZERO_WIDTH_RE).
+        runs += [m.span() for m in SECRET_ANSI_RE.finditer(text)]
     if len(text) <= MAX_WRAP_VIEW_CHARS and '\n' in text:
         wraps = [m.span() for m in WRAP_BREAK_RE.finditer(text)]
         runs += wraps
         runs += _split_key_breaks(text, wraps)
+    return _view_without(text, runs)
+
+
+def _view_without(text: str, runs: List[Tuple[int, int]]) -> Optional[Tuple[str, 'array[int]']]:
+    """The view of `text` without `runs`, or None when there are none."""
     if not runs:
         return None
     runs.sort(key=lambda r: (r[0], -r[1]))
@@ -1101,19 +1302,48 @@ def invisible_view(text: str) -> Optional[Tuple[str, 'array[int]']]:
     return ''.join(parts), mapping
 
 
+# The text without escape sequences, its index map and its own invisible view (see _escape_free_text).
+_BareText = Tuple[str, 'array[int]', Tuple[str, 'array[int]']]
+
+
+def _plain_view(text: str, view: Optional[Tuple[str, 'array[int]']]) -> Optional[Tuple[str, 'array[int]']]:
+    """The view with escape sequences left in place, when it differs from `view` (see invisibleView in rules.js):
+    `view` deletes an OSC with its body, and a value only a view can join must not be lost with it."""
+    if view is None or not _escapes_in(text):
+        return None
+    plain = invisible_view(text, escapes=False)
+    return plain if plain is not None and plain[0] != view[0] else None
+
+
+def _escape_free_text(text: str, view: Optional[Tuple[str, 'array[int]']]) -> Optional[_BareText]:
+    """The text without its escape sequences, read as a text of its own: (clean, map, invisible view of clean). A
+    line break that a view joins is looked for in the text as it is, where a color code in front of the key or at
+    the break hides it; here it is found as in a text with no colors. None when that joins nothing that `view`
+    does not (see escapeFreeText in rules.js)."""
+    if view is None or '\n' not in text or not _escapes_in(text):
+        return None
+    bare = _view_without(text, [m.span() for m in SECRET_ANSI_RE.finditer(text)])
+    inner = invisible_view(bare[0], escapes=False) if bare is not None else None
+    if bare is None or inner is None or inner[0] == view[0]:
+        return None
+    return bare[0], bare[1], inner
+
+
 def _clean_value(text: str) -> str:
     """A value as the secret rules see it: no invisible characters and no wrap breaks."""
     s = _strip_invisible(text)
+    if _escapes_in(s):
+        s = SECRET_ANSI_RE.sub('', s)
     return WRAP_BREAK_RE.sub('', s) if '\n' in s else s
 
 
-def normalize_input(text: str) -> Tuple[str, str]:
+def normalize_input(text: str, legacy: bool = False) -> Tuple[str, str]:
     if not isinstance(text, str):
         return '', ''
     # 1. Strip invisible evasion characters (zero-width, variation selectors, tag characters)
-    stripped = _strip_invisible(text)
-    # 1b. Strip ANSI escape sequences
-    stripped = ANSI_ESCAPE_RE.sub('', stripped)
+    # (the escape sequences go first: an OSC ends with BEL, which _strip_invisible would remove)
+    # (`legacy`: the earlier order and narrow pattern, see LEGACY_ANSI_RE)
+    stripped = LEGACY_ANSI_RE.sub('', _strip_invisible(text)) if legacy else _strip_invisible(ANSI_ESCAPE_RE.sub('', text))
     # 2. Strip inline C-style comments (e.g. sys/*safe*/tem -> system)
     stripped = _strip_c_comments(stripped)
     # 3. Compatibility folding for matching (NFKC): fullwidth Latin becomes ASCII.
@@ -1296,6 +1526,14 @@ def _evaluate_uncached(input_text: str, strict: bool = False) -> Assessment:
             _folded_cache = ('', '')
 
 
+def _introducer_views(text: str) -> List[str]:
+    """The views that keep the letter after an escape introducer, which the normalised text can lose, and the
+    earlier normalisation. Empty when the text has no introducer (see introducerViews in rules.js)."""
+    if INTRODUCER_RE.search(text) is None:
+        return []
+    return [*normalize_input(INTRODUCER_RE.sub('', COMPLETE_SEQUENCE_RE.sub('', text))), *normalize_input(text, legacy=True)]
+
+
 def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
     if not isinstance(input_text, str) or not input_text.strip():
         return Assessment(verdict='allow', confidence=1.0, rule='none', reason=None)
@@ -1317,19 +1555,27 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
     decoded = decode_tag_runs(input_text)
     if decoded is not None:
         d_normalized, d_stripped = normalize_input(decoded)
-        hidden_views = [d_normalized, d_stripped, decoded.translate(_CASE_FOLD_GUARD)]
+        hidden_views = [d_normalized, d_stripped, *_introducer_views(decoded), decoded.translate(_CASE_FOLD_GUARD)]
 
-    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped, *hidden_views[:2]), strict)
+    introducer_views = _introducer_views(input_text)
+    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped, *introducer_views, *hidden_views[:-1]), strict)
     if b64_block is not None:
         return b64_block
 
     target_list = [normalized, stripped, raw]
     # An invisible character used as a space joins the words in the stripped views, so the same passes also
     # run with each invisible character replaced by a space (see evaluateUncached in rules.js).
-    spaced_input = _space_invisible(input_text)
+    # (invisible characters only, as spaceInvisibleForMatch in lib/invisible.js: the escape sequences are read by the
+    # normalised targets, and blanking them here would cut the letter after a lone introducer)
+    spaced_input = INVISIBLE_ASTRAL_RE.sub(' ', ZERO_WIDTH_RE.sub(' ', input_text))
     if spaced_input != input_text:
         spaced_normalized, spaced_stripped = normalize_input(spaced_input)
         target_list += [spaced_normalized, spaced_stripped, spaced_input.translate(_CASE_FOLD_GUARD)]
+    # The views for an escape introducer right before a word, also built from the spaced input (an invisible
+    # character used as a space).
+    target_list += introducer_views
+    if spaced_input != input_text:
+        target_list += _introducer_views(spaced_input)
     targets = list(dict.fromkeys(target_list))
     # The views of the text hidden in tag characters run last, and a block found only there says so.
     hidden_targets: Set[str] = set()
@@ -2197,15 +2443,21 @@ def _find_quoted_credentials(text: str) -> List[Tuple[int, int, str]]:
     return found
 
 
-def _redact_quoted_credentials(text: str) -> Tuple[str, List[Dict[str, Any]]]:
-    """Redacts the values found by _find_quoted_credentials, on the text and on
+def _quoted_credential_edits(text: str) -> List[Tuple[int, int, str, Optional[Dict[str, Any]]]]:
+    """The redactions of the values found by _find_quoted_credentials, on the text and on
     the text without invisible characters (as every other rule)."""
     if not text or _KV_PREFILTER_RE.search(text) is None:
-        return text, []
+        return []
     view = invisible_view(text)
     passes: List[Tuple[str, Optional['array[int]']]] = [(text, None)]
     if view is not None:
         passes.append(view)
+        plain = _plain_view(text, view)
+        if plain is not None:
+            passes.append(plain)
+        bare = _escape_free_text(text, view)
+        if bare is not None:
+            passes.append((bare[2][0], array('q', [bare[1][i] for i in bare[2][1]])))
     cands: List[Tuple[int, int, str, str]] = []
     # The first pass gives its spans in order and without overlaps, so the spans of
     # that pass a later span overlaps are counted with two binary searches.
@@ -2220,26 +2472,32 @@ def _redact_quoted_credentials(text: str) -> Tuple[str, List[Dict[str, Any]]]:
             elif bisect.bisect_left(seen_starts, e) - bisect.bisect_right(seen_ends, s) >= 2:
                 continue
             cands.append((s, e, QUOTED_CREDENTIAL_RULE, quote + _KV_REPLACEMENT + quote))
-    if not cands:
+    return [(start, end, new, {"rule": rule_id, "start": start, "end": end})
+            for start, end, rule_id, new in _merge_candidates(cands)]
+
+
+def _redact_quoted_credentials(text: str) -> Tuple[str, List[Dict[str, Any]]]:
+    """_quoted_credential_edits applied to the text."""
+    if not text:
         return text, []
-    detections: List[Dict[str, Any]] = []
-    edits: List[Tuple[int, int, str]] = []
-    for start, end, rule_id, new in _merge_candidates(cands):
-        detections.append({"rule": rule_id, "start": start, "end": end})
-        edits.append((start, end, new))
-    return _apply_edits(text, edits), detections
+    st = _track_apply(_Tracked(text), _quoted_credential_edits(text))
+    return st.text, st.dets
 
 
-def _redact_credentials(text: str) -> Tuple[str, List[Dict[str, Any]]]:
+def _credentials_chain(st: _Tracked) -> _Tracked:
     """The quoted values first (the other rules read one word and would leave
     the rest of `"api_key":"abcdefghijkl mno pqr"` behind), then SECRET_PATTERNS
     and the provider formats."""
+    st = _track_apply(st, _quoted_credential_edits(st.text))
+    return _with_chain(st, SCRUB_FIRST_PATTERNS + SECRET_PATTERNS + PROVIDER_SECRET_PATTERNS + SCRUB_LAST_PATTERNS)
+
+
+def _redact_credentials(text: str) -> Tuple[str, List[Dict[str, Any]]]:
+    """_credentials_chain on a text, once."""
     if not isinstance(text, str) or not text:
         return text, []
-    redacted, first = _redact_quoted_credentials(text)
-    redacted, rest = _redact_with(
-        redacted, SCRUB_FIRST_PATTERNS + SECRET_PATTERNS + PROVIDER_SECRET_PATTERNS + SCRUB_LAST_PATTERNS)
-    return redacted, first + rest
+    st = _credentials_chain(_Tracked(text))
+    return st.text, st.dets
 
 
 def _apply_edits(text: str, edits: List[Tuple[int, int, str]]) -> str:
@@ -2269,6 +2527,18 @@ def _expand_template(template: str, groups: List[Optional[Tuple[int, int]]], tex
         g = groups[int(m.group(1))]
         return text[g[0]:g[1]] if g is not None else ''
     return re.sub(r'\\(\d)', sub, template)
+
+
+def _skip_escapes(text: str, pos: int) -> int:
+    """The first position at or after `pos` that is not inside a run of escape sequences starting at `pos`."""
+    # (the switch only, not a search of the whole text: this runs once per match)
+    if getattr(_ESCAPE_VIEWS, 'off', 0) != 0:
+        return pos
+    while True:
+        m = SECRET_ANSI_RE.match(text, pos)
+        if m is None or m.end() == pos:
+            return pos
+        pos = m.end()
 
 
 def _starts_secret_at(text: str, start: int, limit: int,
@@ -2343,16 +2613,43 @@ def _wrap_cut(text: str, start: int, end: int,
     """Where a match that joins wrapped lines stops being one key: the first line break inside text[start:end]
     after which the next line starts a secret of its own and the rest of the match is redacted by rules of their
     own. None when there is no such break, so the rule keeps the whole joined match (see wrapCut in rules.js)."""
-    # The text after `end` is read too: the match may stop in the middle of the next key (a body that runs on into it).
-    for m in WRAP_BREAK_RE.finditer(text, start):
-        if m.start() >= end:
-            break
-        if m.start() > start and _starts_secret_at(text, m.start(), end, patterns):
-            pos = m.start()
+    # Only the line breaks inside the span, and one right after it past spaces, are read: never the rest of the
+    # text, so many matches on one long text stay linear (see wrapCut in rules.js).
+    lim = end
+    while lim < len(text) and lim - end < _WRAP_CUT_TAIL and text[lim] in ' \t\r':
+        lim += 1
+    if lim >= len(text) or text[lim] != '\n':
+        lim = end
+    _WRAP_CUT_STATS[0] += min(lim + 1, len(text)) - start
+    nl = text.find('\n', start, lim + 1)
+    while nl != -1:
+        at = _wrap_break_at(text, nl)
+        if at is not None and at < end and at > start and _starts_secret_at(text, at, end, patterns):
+            pos = at
             while pos < end and text[pos].isspace():
                 pos += 1
-            return m.start() if _secrets_cover(text, pos, end, patterns) else None
+            return at if _secrets_cover(text, pos, end, patterns) else None
+        nl = text.find('\n', nl + 1, lim + 1)
     return None
+
+
+# Longest whitespace run after a span that _wrap_cut reads to find the line break that ends it.
+_WRAP_CUT_TAIL = 1024
+# Characters _wrap_cut has read, for the linear-time test.
+_WRAP_CUT_STATS = [0]
+
+
+def _wrap_break_at(text: str, nl: int) -> Optional[int]:
+    """Start of the wrap break that ends at the line break at `nl`, or None (see wrapBreakAt in rules.js)."""
+    start = nl
+    if start > 0 and text[start - 1] == '\r':
+        start -= 1
+    while start > 0 and text[start - 1] in ' \t':
+        start -= 1
+    if start == 0 or not ('a' <= text[start - 1] <= 'z' or 'A' <= text[start - 1] <= 'Z' or '0' <= text[start - 1] <= '9'
+                          or text[start - 1] in '_-+/='):
+        return None
+    return start if WRAP_BREAK_RE.match(text, start) is not None else None
 
 
 def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, text: str,
@@ -2360,7 +2657,9 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
                      value_filter: Optional[Callable[[str, str], bool]],
                      out: List[Tuple[int, int, str, str]],
                      match_check: Optional[Callable[[str], bool]] = None,
-                     patterns: Optional[List[Tuple[str, re.Pattern[str], str]]] = None) -> None:
+                     patterns: Optional[List[Tuple[str, re.Pattern[str], str]]] = None,
+                     plain: Optional[Tuple[str, 'array[int]']] = None,
+                     bare: Optional[_BareText] = None, nested: bool = False) -> None:
     """Candidate redactions of one rule as (start, end, rule_id, replacement) in
     original coordinates. The rule runs on the original text and on the text
     without invisible characters (see ruleCandidates in rules.js). match_check,
@@ -2373,8 +2672,10 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
     found_ends: List[int] = []
     if view is not None:
         passes.append((view[0], view[1], False))
+        if plain is not None:
+            passes.append((plain[0], plain[1], False))
         # A third pass reads each invisible character as a space; its indexes are the original ones.
-        spaced = _spaced_view(text)
+        spaced = text if nested else _spaced_view(text)
         if spaced != text:
             passes.append((spaced, None, True))
     for hay, mapping, is_spaced in passes:
@@ -2426,7 +2727,8 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
                 over = bisect.bisect_left(found_starts, end) - first
                 if over >= 2:
                     continue
-                if over == 1 and patterns and _starts_secret_at(text, found_ends[first], end, patterns):
+                # (past the escape sequences right after it, see ruleCandidates in rules.js)
+                if over == 1 and patterns and _starts_secret_at(text, _skip_escapes(text, found_ends[first]), end, patterns):
                     continue
                 if over == 0 and patterns and '\\' not in replacement:
                     # No original match: the view joined two lines. When the second line starts a secret of its own,
@@ -2435,6 +2737,14 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
                     if cut is not None:
                         end = cut
             out.append((start, end, rule_id, _expand_template(replacement, groups, text)))
+    if bare is not None:
+        # The same rule on the text without escape sequences, when a line break is joined there.
+        found: List[Tuple[int, int, str, str]] = []
+        _rule_candidates(rule_id, pattern, replacement, bare[0], bare[2], budget, value_filter, found, match_check,
+                         patterns, nested=True)
+        for start, end, found_rule, new in found:
+            start, end = _span_in(bare[1], start, end)
+            out.append((start, end, found_rule, new))
 
 
 def _merge_candidates(cands: List[Tuple[int, int, str, str]]) -> List[Tuple[int, int, str, str]]:
@@ -2460,47 +2770,51 @@ def redact_secrets(text: str) -> Tuple[str, List[Dict[str, Any]]]:
     characters; the redacted spans are the union of both (see redactSecrets in
     rules.js).
     """
-    return _redact_credentials(text)
+    return _run_chain(_credentials_chain, text)
 
 
 def redact_scan_secrets(text: str) -> Tuple[str, List[Dict[str, Any]]]:
     """redact_secrets plus SCAN_SECRET_PATTERNS, for `zn-gate scan`: the scan
     rules run on the text redact_secrets already redacted (redactScanSecrets in
     rules.js, with the provider formats in between as the Node.js scan does)."""
-    redacted, first = _redact_credentials(text)
-    redacted, second = _redact_with(redacted, SCAN_SECRET_PATTERNS)
-    return redacted, first + second
+    return _run_chain(lambda st: _with_chain(_credentials_chain(st), SCAN_SECRET_PATTERNS), text)
 
 
 def _redact_with(text: str, patterns: List[Tuple[str, re.Pattern[str], str]]) -> Tuple[str, List[Dict[str, Any]]]:
     if not isinstance(text, str) or not text:
         return text, []
+    st = _with_chain(_Tracked(text), patterns)
+    return st.text, st.dets
 
-    redacted = text
-    detections: List[Dict[str, Any]] = []
+
+def _with_chain(st: _Tracked, patterns: List[Tuple[str, re.Pattern[str], str]]) -> _Tracked:
+    """Every rule of `patterns`, one after the other, on a tracked text."""
+    if not st.text:
+        return st
     budget = [MAX_FILTERED_CHARS]
     view = None
+    plain = None
+    bare = None
     dirty = True
 
     for rule_id, pattern, replacement in patterns:
         if dirty:
-            view = invisible_view(redacted)
+            view = invisible_view(st.text)
+            plain = _plain_view(st.text, view)
+            bare = _escape_free_text(st.text, view)
             dirty = False
         cands: List[Tuple[int, int, str, str]] = []
         value_filter = (SECRET_VALUE_FILTERS.get(rule_id) or PROVIDER_VALUE_FILTERS.get(rule_id)
                         or SCAN_SECRET_VALUE_FILTERS.get(rule_id))
-        _rule_candidates(rule_id, pattern, replacement, redacted, view, budget,
-                         value_filter, cands, PROVIDER_MATCH_CHECKS.get(rule_id), patterns)
+        _rule_candidates(rule_id, pattern, replacement, st.text, view, budget,
+                         value_filter, cands, PROVIDER_MATCH_CHECKS.get(rule_id), patterns, plain, bare)
         if not cands:
             continue
-        edits: List[Tuple[int, int, str]] = []
-        for start, end, found_rule, new in _merge_candidates(cands):
-            detections.append({"rule": found_rule.partition("#")[0], "start": start, "end": end})
-            edits.append((start, end, new))
-        redacted = _apply_edits(redacted, edits)
+        st = _track_apply(st, [(start, end, new, {"rule": found_rule.partition("#")[0], "start": start, "end": end})
+                               for start, end, found_rule, new in _merge_candidates(cands)])
         dirty = True
 
-    return redacted, detections
+    return st
 
 
 # Display defence in depth, applied after redact_secrets to snippets, CLI

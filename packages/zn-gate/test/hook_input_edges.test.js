@@ -44,7 +44,8 @@ for (const [name, a] of Object.entries(AGENTS)) {
 }
 
 test('the whitespace controls and ESC are not removed for matching', () => {
-  for (const c of ['\t', '\n', '\r', '\u000b', '\u000c', '\u001b']) {
+  // (ESC alone is removed from the matching views, see test/redact_ansi_lone_esc.test.js)
+  for (const c of ['\t', '\n', '\r', '\u000b', '\u000c']) {
     assert.equal(rules.invisibleView('a' + c + 'b'), null, JSON.stringify(c));
   }
   for (const cp of CTRL) assert.notEqual(rules.invisibleView('a' + String.fromCharCode(cp) + 'b'), null);
