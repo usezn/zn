@@ -315,10 +315,25 @@ test('snapshot: a log changed after the chain check does not change the pack (sa
 
 test('snapshot: the temporary copy is removed and a missing log still gives an empty pack', (t) => {
   const s = setup(t, SPECS);
-  const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('zn-pack-')).length;
-  evidence.writeEvidencePack(s.out, { generator: 'test' }, s.log);
-  evidence.writeEvidencePack(path.join(s.dir, 'empty'), { generator: 'test' }, path.join(s.dir, 'missing.jsonl'));
-  assert.equal(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('zn-pack-')).length, before);
+  // A temporary folder of its own: other test files make folders in the shared one at the same time.
+  const sysTmp = path.join(s.dir, 'system-tmp');
+  fs.mkdirSync(sysTmp);
+  const saved = {};
+  for (const k of ['TMPDIR', 'TMP', 'TEMP']) { saved[k] = process.env[k]; process.env[k] = sysTmp; }
+  let copies = null;
+  afterChainCheck = () => { copies = fs.readdirSync(path.join(s.home, 'tmp')); };
+  try {
+    assert.equal(os.tmpdir(), sysTmp);
+    evidence.writeEvidencePack(s.out, { generator: 'test' }, s.log);
+    evidence.writeEvidencePack(path.join(s.dir, 'empty'), { generator: 'test' }, path.join(s.dir, 'missing.jsonl'));
+  } finally {
+    afterChainCheck = null;
+    for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+  assert.equal(copies && copies.length, 1, 'the private copy is in the state folder while the pack is written');
+  assert.match(copies[0], /^pack-/);
+  assert.deepEqual(fs.readdirSync(path.join(s.home, 'tmp')), [], 'the private copy is removed');
+  assert.deepEqual(fs.readdirSync(sysTmp), [], 'nothing is left in the system temporary folder');
   assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'empty', 'chain.json'))).records, 0);
 });
 
