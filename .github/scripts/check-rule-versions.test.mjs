@@ -73,6 +73,23 @@ test('a bump to a new date passes with changed files', () => {
   );
 });
 
+test('a version the base branch has taken since the merge base fails, and a newer one passes', () => {
+  const at = (v) => ({ 'node:AUDIT_RULES_VERSION': v });
+  const check = (mine, now, changedFiles = ['packages/zn-gate/lib/audit/rules.js']) =>
+    checkVersions({ head: { ...all('2026-10-22.5'), ...at(mine) }, base: all('2026-10-22.5'), tip: { ...all('2026-10-22.5'), ...at(now) }, changedFiles });
+  assert.match(check('2026-10-23.1', '2026-10-23.1').join(), /already at 2026-10-23\.1: run .*renumber-rule-versions/);
+  assert.equal(check('2026-10-23.1', '2026-10-23.2').length, 1);
+  assert.deepEqual(check('2026-10-23.2', '2026-10-23.1'), []);
+  assert.deepEqual(check('2026-10-23.1', '2026-10-22.5'), []);
+  assert.deepEqual(check('2026-10-23.1', 'garbage'), []);
+  // The branch did not touch the layer: an older value is what the merge will replace.
+  assert.deepEqual(check('2026-10-22.5', '2026-10-23.1', []), []);
+});
+
+test('the command layer watches every file of the snapshot layer', () => {
+  assert.ok(run({}, {}, ['packages/zn-gate/lib/win-path.js']).some((m) => /COMMAND_RULES_VERSION/.test(m)));
+});
+
 test('a constant that is missing at the base is accepted', () => {
   const p = run({}, { 'node:COMMAND_RULES_VERSION': undefined, 'py:COMMAND_RULES_VERSION': null }, [
     'packages/zn-gate/lib/destructive.js',
