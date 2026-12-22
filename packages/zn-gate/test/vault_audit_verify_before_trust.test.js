@@ -96,12 +96,48 @@ test('a record changed in the middle, then an ordinary write: the live daemon ma
   const h = await harness(t);
   const good = h.text();
   h.editMiddle();
-  await h.set(70);
+  await assert.rejects(h.set(70), /Nothing was written past it/); // refused, the mark is stored
   // Put the log back the way it was (plus nothing): only a stored mark can still report it.
   fs.writeFileSync(h.file(), good);
   const v = await h.c.auditVerify();
   assert.strictEqual(v.ok, false, JSON.stringify(v));
   assert.strictEqual(v.tampered, true);
+});
+
+test('after the mark, a retry and every later ordinary write are refused until the log is accepted', async (t) => {
+  const h = await harness(t);
+  const good = h.text();
+  h.editMiddle();
+  await assert.rejects(h.set(70), /Nothing was written past it/); // refused, the mark is stored
+  fs.writeFileSync(h.file(), good); // the log verifies again, but the mark stands
+  const before = h.text();
+  await assert.rejects(h.set(70), /changed behind the vault \(noticed .*Nothing was written past it/s);
+  await assert.rejects(h.set(71), /Nothing was written past it/);
+  assert.strictEqual(h.text(), before, 'nothing was appended past a marked log');
+  assert.strictEqual((await h.c.auditAcknowledge()).cleared, true);
+  await h.set(72); // accepted on purpose: writes go on, on a chain that verifies
+  assert.strictEqual((await h.c.auditVerify()).ok, true);
+});
+
+test('an acknowledgement whose record cannot be written keeps the mark, and the next write stays refused', async (t) => {
+  const h = await harness(t);
+  const good = h.text();
+  h.editMiddle();
+  await assert.rejects(h.set(80), /Nothing was written past it/);
+  fs.writeFileSync(h.file(), good); // the log verifies again: it can be accepted
+  // A transient read error right before the acknowledgement record is appended.
+  h.hook = () => { h.hook = null; const e = new Error('EIO: i/o error, read'); e.code = 'EIO'; throw e; };
+  await assert.rejects(h.c.auditAcknowledge()); // the raw seam error reaches the client as an internal error
+  assert.strictEqual(h.text(), good, 'no acknowledgement record was written');
+  await assert.rejects(h.set(81), /Nothing was written past it/, 'the mark still stands after the failed acknowledgement');
+  assert.strictEqual(h.text(), good);
+  const v = await h.c.auditVerify();
+  assert.strictEqual(v.tampered, true, JSON.stringify(v));
+  // A later acknowledgement that can write its record clears the mark.
+  assert.strictEqual((await h.c.auditAcknowledge()).cleared, true);
+  assert.ok(h.lines().some((l) => JSON.parse(l).reason === 'audit_tamper_acknowledged'));
+  await h.set(82);
+  assert.strictEqual((await h.c.auditVerify()).ok, true);
 });
 
 test('explicit verify stores the mark too', async (t) => {

@@ -490,6 +490,8 @@ function makeTeamOps(ctx) {
       }
       return state.serial(async () => {
         const s = await state.loadSecrets();
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ mode: 'set', decision: 'allow', reason: current ? 'team_rejoined' : 'team_joined' });
         s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
         s.team = {
           gen: s.teamGen,
@@ -503,7 +505,6 @@ function makeTeamOps(ctx) {
           // The join dialog listed the status report: that is the consent for it (see ops.teamStatusReport for older joins).
           status_report: { accepted: true, accepted_at: new Date().toISOString(), via: 'join' },
         };
-        writeAudit({ mode: 'set', decision: 'allow', reason: current ? 'team_rejoined' : 'team_joined' });
         await state.saveSecrets();
         markMembership(s.team.org);
         mirror(s.team);
@@ -539,35 +540,42 @@ function makeTeamOps(ctx) {
         const s = await state.loadSecrets();
         if (!s.team) return { left: null, pending_files: removeLocalCopies() };
         if (!sameMembership(s.team, snap)) throw znError(CODES.POLICY_DENIED, 'the organization membership changed while leaving; run `zn team leave` again');
-        delete s.team;
-        markMembership(null);
-        s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
-        delete s.orgApprovals;
-        writeAudit({ mode: 'remove', decision: 'allow', reason: 'team_left' });
         let revocation = { status: 'done', reason: told.done ? told.reason : null };
         let rec = null;
+        let list = null;
+        let dropped = [];
+        const at = new Date().toISOString();
         if (!told.done) {
-          const at = new Date().toISOString();
           rec = {
             org: t.org, org_name: t.org_name || null, install_id: t.install_id, api_base: t.api_base, install_token: t.install_token,
             since: at, last_try_at: at, last_error: printable(told.error, 200) || 'unknown', tries: 1,
             next_try_at: told.retryAfterSeconds ? new Date(Date.now() + told.retryAfterSeconds * 1000).toISOString() : null,
           };
-          const list = pendingList(s).filter((r) => !sameRevocation(r, rec));
+          list = pendingList(s).filter((r) => !sameRevocation(r, rec));
           list.push(rec);
           // The oldest records beyond the limit are dropped, but never silently: one audit record each, and a
           // warning in `zn team status` (revocations_dropped) for as long as a retry could have lasted.
-          const dropped = list.length > MAX_PENDING_REVOCATIONS ? list.splice(0, list.length - MAX_PENDING_REVOCATIONS) : [];
+          dropped = list.length > MAX_PENDING_REVOCATIONS ? list.splice(0, list.length - MAX_PENDING_REVOCATIONS) : [];
+          revocation = { status: 'pending', since: at, error: rec.last_error, give_up_at: new Date(Date.parse(at) + REVOCATION_GIVE_UP_MS).toISOString() };
+        }
+        // The audit records come first, in one write: a refused append leaves the vault and the log as they were.
+        writeAudit(
+          { mode: 'remove', decision: 'allow', reason: 'team_left' },
+          ...dropped.map(() => ({ mode: 'remove', decision: 'error', reason: 'team_revocation_dropped' })),
+          ...(rec ? [{ mode: 'set', decision: 'error', reason: 'team_revocation_pending' }] : []),
+        );
+        delete s.team;
+        markMembership(null);
+        s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
+        delete s.orgApprovals;
+        if (rec) {
           s.pendingRevocations = list;
           if (dropped.length) {
             const prev = s.revocationsDropped && Number.isInteger(s.revocationsDropped.count) && Number.isFinite(Date.parse(s.revocationsDropped.last_at)) &&
               Date.now() - Date.parse(s.revocationsDropped.last_at) <= REVOCATION_GIVE_UP_MS ? s.revocationsDropped.count : 0;
             const last = dropped[dropped.length - 1];
             s.revocationsDropped = { count: prev + dropped.length, last_at: at, last_org: last.org || null, last_install_id: last.install_id || null };
-            for (let i = 0; i < dropped.length; i += 1) writeAudit({ mode: 'remove', decision: 'error', reason: 'team_revocation_dropped' });
           }
-          writeAudit({ mode: 'set', decision: 'error', reason: 'team_revocation_pending' });
-          revocation = { status: 'pending', since: at, error: rec.last_error, give_up_at: new Date(Date.parse(at) + REVOCATION_GIVE_UP_MS).toISOString() };
         }
         await state.saveSecrets();
         return { rec, out: { left: t.org, install_id: t.install_id, pending_files: removeLocalCopies(), revocation } };
@@ -620,9 +628,10 @@ function makeTeamOps(ctx) {
         finalReport = await sendFinalStatusReport(snap);
       }
       const r = await updateTeam((tt) => {
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ mode: 'set', decision: 'allow', reason: action === 'accept' ? 'team_status_report_on' : 'team_status_report_off' });
         if (action === 'accept') tt.status_report = { accepted: true, accepted_at: new Date().toISOString(), via: 'accept' };
         else delete tt.status_report;
-        writeAudit({ mode: 'set', decision: 'allow', reason: action === 'accept' ? 'team_status_report_on' : 'team_status_report_off' });
       }, snap);
       if (!r) throw znError(CODES.POLICY_DENIED, 'the organization membership changed meanwhile; run the command again');
       return { on: action === 'accept', org: t.org, org_name: t.org_name || null, ...(finalReport ? { final_report: finalReport } : {}) };
@@ -840,9 +849,10 @@ function makeTeamOps(ctx) {
       }, { secret: name, mode: 'set', reason: 'org_open' });
       return state.serial(async () => {
         const s = await state.loadSecrets();
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ secret: name, mode: 'set', decision: 'ask:yes', reason: 'org_open_host' });
         if (!s.orgApprovals || typeof s.orgApprovals !== 'object') s.orgApprovals = {};
         s.orgApprovals[approvalKey(t.org, name, kind, value)] = { ts: new Date().toISOString(), version: st.version };
-        writeAudit({ secret: name, mode: 'set', decision: 'ask:yes', reason: 'org_open_host' });
         await state.saveSecrets();
         return true;
       });

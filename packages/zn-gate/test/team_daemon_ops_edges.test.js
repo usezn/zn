@@ -64,7 +64,7 @@ function machine({ answer = true, closed = false } = {}) {
   };
   const o = makeTeamOps({
     state, fetchImpl,
-    writeAudit: (r) => audit.push(r),
+    writeAudit: (...r) => audit.push(...r),
     isClosed: () => flags.closed,
     confirmOutOfBand: async (req) => {
       dialogs.push(req);
