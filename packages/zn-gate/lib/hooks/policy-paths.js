@@ -518,7 +518,12 @@ function resolvedOf(p, opts = {}) {
   return path.resolve(cwd, stripStreams(spelled.text));
 }
 
-/** resolvedOf for a caller that returns a deny message: { abs } or { deny }. */
+/**
+ * resolvedOf for a caller that returns a deny message: { abs } or { deny }.
+ * The callers classify the path first, and classifyPath already reports a device path that names no drive. `deny` is a second
+ * guard: classifyPath reads the environment of opts.ctx, this function that of opts.env, so a caller whose ctx is older than its
+ * env is still refused here. A caller must return `deny` when it is set, because there is no path to check then.
+ */
 function resolvedOrDeny(p, opts) {
   try {
     return { abs: resolvedOf(p, opts) };

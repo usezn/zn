@@ -105,7 +105,7 @@ function readDenialOnce(p, opts) {
   if (!c || c.kind === 'agent_config') return null;
   if (c.kind === 'dotenv') {
     const r = resolvedOrDeny(p, opts);
-    if (r.deny) return r.deny;
+    if (r.deny) return r.deny; // second guard, see resolvedOrDeny
     const abs = r.abs;
     const head = readHead(abs, DOTENV_SCAN_BYTES);
     if (head === null) return null; // missing file: nothing to protect
@@ -131,7 +131,7 @@ function readDenialOnce(p, opts) {
 function keyFileDenial(p, c, opts) {
   if (GLOB_RE.test(p)) return keyFileGlobDenial(p, c, opts);
   const r = resolvedOrDeny(p, opts);
-  if (r.deny) return r.deny;
+  if (r.deny) return r.deny; // second guard, see resolvedOrDeny
   const text = readHead(r.abs, KEY_SCAN_BYTES);
   if (text === null) return null; // missing file: nothing to protect
   if (text === NOT_A_FILE || PRIVATE_KEY_RE.test(text)) return credentialDenial(p, c);

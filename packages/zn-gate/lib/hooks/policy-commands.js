@@ -2590,7 +2590,7 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
   const env = opts.env || process.env;
   const expanded = expandEnv(expandHome(text, home), env).text;
   const placed = resolvedOrDeny(text, opts);
-  if (placed.deny) return placed.deny;
+  if (placed.deny) return placed.deny; // second guard, see resolvedOrDeny
   const missing = !fs.existsSync(placed.abs);
   // $DIR/.env with a variable zn does not know, or a path whose start is the output of another command
   // (`cat $(echo app)/.env` leaves the word /.env right after the closing bracket).
@@ -2704,6 +2704,6 @@ function denialOf(c, text, opts) {
 
   return {
     allWords, adminCommand, shellCodesOf, stripHeredocs, bashDenial, decodeAnsiC, GIT_WRAPPERS, SKIPPED_PROGRAM_RE,
-    skipWrapper, gitStart, adminDenial,
+    skipWrapper, gitStart, adminDenial, dotenvElsewhereDenial,
   };
 };
