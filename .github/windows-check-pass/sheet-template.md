@@ -21,7 +21,7 @@ sections below it are for the person reading the run.
 | SCAN-CAP | Shell scan cap | {{SCAN-CAP.status}} | {{SCAN-CAP.tests}} | {{SCAN-CAP.skipped}} | {{SCAN-CAP.seconds}} |
 
 Status values: PASS (all tests passed, none skipped), PARTIAL (passed, but skipped tests checked nothing on this
-machine), FAIL (a test failed, a file is missing, the run timed out, or no summary was printed). The full output
+machine), FAIL (a test failed or was cancelled, no test passed, the counts do not add up, a file is missing, the run timed out, or no summary was printed). The full output
 of each row is in `<ROW>.log` of the run artifact.
 
 ## Issues found
