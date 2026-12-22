@@ -1,5 +1,9 @@
 'use strict';
 
+// Loaded with this module, not on the first check: a file loaded in the middle of a check would run with whatever built-in
+// functions the process has replaced by then (Node.js 18 reads module files with Buffer.prototype.toString).
+const { sayEnv } = require('./config-keys');
+
 /**
  * True when the hardening flag `name` (ZN_STRICT, ZN_BLOCK_TRUNCATED) is set to "1", the only value that turns it
  * on. Any other value (true, yes, on...) leaves it off, so it is said once on stderr rather than ignored silently.
@@ -8,7 +12,7 @@
 const warned = new Set();
 
 function envFlag(name) {
-  require('./config-keys').sayEnv();
+  sayEnv();
   const value = process.env[name];
   if (value === '1') return true;
   if (value !== undefined && value !== '' && value !== '0') {
@@ -30,7 +34,7 @@ function envFlag(name) {
  * Same rule and wording as local_only_env in the Python package.
  */
 function localOnlyEnv() {
-  require('./config-keys').sayEnv();
+  sayEnv();
   const raw = process.env.ZN_LOCAL_ONLY;
   if (raw === undefined) return false;
   const v = raw.trim().toLowerCase();
