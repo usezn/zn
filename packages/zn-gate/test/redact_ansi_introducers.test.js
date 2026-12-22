@@ -3,8 +3,9 @@ process.env.ZN_STATS = 'off';
 
 // Escape introducers (ESC, the C1 CSI U+009B and the C1 OSC U+009D, raw or written as text) in large runs, and in
 // front of a word:
-//  - a run of several MiB of any introducer goes through the PostToolUse hook well before its deadline, with the
-//    key after it masked (an OSC body stops at the next introducer, so each one costs one step);
+//  - a run of any introducer goes through the PostToolUse hook well before its deadline, with the key after it masked
+//    (an OSC body stops at the next introducer, so each one costs one step). Each one counts as 12 characters more
+//    against the limit of the hook, so a run of several MiB is withheld at once, and the key with it;
 //  - an introducer right before a word does not hide that word from the injection rules (the view without
 //    sequences reads "<ESC>I" as a two-byte escape; the passes also read the text with only the introducers
 //    removed).
@@ -24,6 +25,7 @@ const KEY = 'AKIA' + 'Q7W3E9R2T5Y8U4P6';
 // below it; the old pattern needed more than 15 s for 3,000,000 x U+009D.
 const BOUND_MS = 6000;
 const CHARS = 3000000;
+const CHARS_THAT_FIT = 600000;
 
 const UNITS = {
   c1_osc: '\u009d',
@@ -36,17 +38,19 @@ const UNITS = {
   json_osc: '\\u001b]',
 };
 
-for (const [name, unit] of Object.entries(UNITS)) {
-  test('a run of ' + CHARS + ' characters of ' + name + ' goes through the PostToolUse hook in time, key masked', async () => {
+for (const [name, unit] of Object.entries(UNITS)) for (const chars of [CHARS_THAT_FIT, CHARS]) {
+  test('a run of ' + chars + ' characters of ' + name + ' goes through the PostToolUse hook in time, key never shown', async () => {
     const a = AGENTS['claude-code'];
-    const text = unit.repeat(Math.floor(CHARS / unit.length)) + ' ' + KEY + ' end';
+    const text = unit.repeat(Math.floor(chars / unit.length)) + ' ' + KEY + ' end';
     const t0 = Date.now();
     const r = await runner.handle(getAdapter('claude-code'), a.event(text), { vault: createFakeVault(), failMode: 'open' });
     const ms = Date.now() - t0;
     const seen = a.seen(r.output || {});
     assert.ok(typeof seen === 'string' && seen.length > 0, 'the hook answered');
-    assert.ok(!seen.includes('withheld'), 'checked in full, not withheld');
-    assert.ok(!JSON.stringify(r.output).includes(KEY.slice(4)), 'the key is masked');
+    const withheld = seen.includes('output withheld because it is too large to check');
+    assert.ok(withheld || seen.includes('__ZN_AWS_KEY_1__ end'), 'masked, or withheld whole');
+    if (chars === CHARS_THAT_FIT) assert.ok(!withheld, 'checked in full, not withheld');
+    assert.ok(!JSON.stringify(r.output).includes(KEY.slice(4)), 'the key is not shown');
     assert.ok(ms < BOUND_MS, name + ' took ' + ms + ' ms');
   });
 }

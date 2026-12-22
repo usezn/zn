@@ -1943,14 +1943,23 @@ const INVISIBLE_CHARS_RE = /[\u0000-\u0008\u000E-\u001A\u001C-\u001F\u200B-\u200
 // agent's timeout lets the whole output through unchecked (PostToolUse has no way to fail closed), and a
 // deny does not withhold it in Claude Code, Copilot or OpenCode. So the hook answers by itself, before the
 // timeout, and what it cannot check is replaced by a fixed notice instead of being passed on.
-//  - POST_SCAN_CAP: characters of text checked, all strings of one output together. A string with terminal and JSON
-//    escapes counts POST_ESCAPES_COST times its length: the engine reads it once for each combination of the two, and
-//    the deadline cannot stop a scan that is running.
+//  - POST_SCAN_CAP: characters of plain text checked, all strings of one output together. The deadline cannot stop a scan
+//    that is running, so what takes longer to scan than plain text counts as more characters than it has (scanCost).
+//    The numbers are measured, so that with the slowest texts we know the hook ends within 5 seconds on a third of a core.
+//    POST_COST is added for each string and for each value found in it; POST_TERMINAL_COST for a string with terminal
+//    escapes, and for each place where one starts. A string with both terminal and JSON escapes counts POST_ESCAPES_COST
+//    times as much, because the engine reads it once for each combination of the two. The values in a string longer than
+//    POST_SAMPLE are estimated before it is scanned, from that many of its characters.
+//  - POST_VALUE_CAP: strings, numbers, lists and other values in one MCP output. Walking more of them takes too long.
 //  - POST_TOKEN_CAP: different secret values in one output. Each new value is written to the vault.
 //  - the deadline: POST_MARGIN_S seconds before the agent's own hook timeout (HOOK_TIMEOUT_S of its adapter).
 //  - POST_STDIN_CAP: characters of the event read from stdin.
 const POST_SCAN_CAP = 8 * 1024 * 1024;
+const POST_COST = { string: 80, found: 32 };
+const POST_TERMINAL_COST = { string: 240, start: 12, found: 80 };
 const POST_ESCAPES_COST = 4;
+const POST_SAMPLE = 64 * 1024;
+const POST_VALUE_CAP = 100000;
 const POST_TOKEN_CAP = 1000;
 const POST_MARGIN_S = 5;
 const POST_STDIN_CAP = 32 * 1024 * 1024;
@@ -2025,13 +2034,56 @@ function postDeadlineMs(agentId) {
 // The start of a terminal escape, real or written out (ANSI_HINT_RE in lib/rules.js), and an escape of JSON text that is
 // not one of those (JSON_ESCAPE_RE in lib/invisible.js, here from its last backslash on, so a long run of backslashes is
 // read once). A test keeps them equal to the originals.
-const TERMINAL_ESCAPE_RE = /[\x1b\u009b\u009d]|\\(?:u001[bB]|u009[bBdD]|x1[bB]|033)/;
+const TERMINAL_ESCAPE_RE = /[\x1b\u009b\u009d]|\\(?:u001[bB]|u009[bBdD]|x1[bB]|033)/g;
 const JSON_TEXT_ESCAPE_RE = /\\(?:[nrtfb]|u(?!00(?:07|1[bB]|9[b-dB-D]))[0-9a-fA-F]{4})/;
+// A color code with a list of numbers longer than any real one: the engine goes over the list several times.
+const LONG_CODE_RE = /(?:\x1b\[|\u009b|\\(?:u001[bB]\[|x1[bB]\[|033\[|u009[bB]))[0-?]{64}/;
 
-/** What a string counts against POST_SCAN_CAP: its length, or POST_ESCAPES_COST times that with both kinds of escape. */
-function scanCost(s) {
-  const both = s.indexOf('\\') !== -1 && TERMINAL_ESCAPE_RE.test(s) && JSON_TEXT_ESCAPE_RE.test(s);
-  return both ? s.length * POST_ESCAPES_COST : s.length;
+/**
+ * What a string counts against POST_SCAN_CAP before it is scanned (`text`), and each value found in it (`found`). One
+ * pass, which stops as soon as the string is known not to fit in `room`.
+ */
+function scanCost(s, room) {
+  TERMINAL_ESCAPE_RE.lastIndex = 0;
+  if (!TERMINAL_ESCAPE_RE.test(s)) return { text: s.length + POST_COST.string, found: POST_COST.found };
+  let times = s.indexOf('\\') !== -1 && JSON_TEXT_ESCAPE_RE.test(s) ? POST_ESCAPES_COST : 1;
+  if (LONG_CODE_RE.test(s)) times *= 2;
+  // Invisible characters (some emoji have one) are taken out of another copy of the text.
+  if (s.search(INVISIBLE_CHARS_RE) !== -1) times *= 1.5;
+  let text = (s.length + POST_TERMINAL_COST.string) * times;
+  do text += POST_TERMINAL_COST.start * times; while (text <= room && TERMINAL_ESCAPE_RE.test(s));
+  return { text, found: POST_TERMINAL_COST.found * times };
+}
+
+/**
+ * Two samples of a string longer than POST_SAMPLE, of that length together: its first half is the start of the string, the
+ * other one 32 pieces at equal distances up to its end. A piece can start in the middle of a value, the start does not.
+ */
+function samplesOf(s) {
+  const half = POST_SAMPLE / 2;
+  const size = half / 32;
+  const step = (s.length - size) / 31;
+  let pieces = '';
+  for (let i = 0; i < 32; i += 1) {
+    const at = Math.floor(i * step);
+    pieces += s.slice(at, at + size);
+  }
+  return [s.slice(0, half), pieces];
+}
+
+/** Whether a tool output holds more than `max` values. It does not recurse, and it stops as soon as it knows. */
+function moreValuesThan(value, max) {
+  const todo = [value];
+  let count = 1;
+  while (todo.length > 0) {
+    const v = todo.pop();
+    if (!v || typeof v !== 'object') continue;
+    const kids = Array.isArray(v) ? v : Object.values(v);
+    count += kids.length;
+    if (count > max) return true;
+    for (const k of kids) if (k && typeof k === 'object') todo.push(k);
+  }
+  return false;
 }
 
 const DEADLINE = Symbol('deadline');
@@ -2068,6 +2120,12 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
     }
   }
   if (ev.output === undefined || ev.output === null) return { decision: 'allow' };
+  if (ev.tool === 'mcp' && moreValuesThan(ev.output, POST_VALUE_CAP)) {
+    // The whole output is replaced by the notice, as for an event over POST_STDIN_CAP. Only the output of an MCP tool can
+    // be replaced by a plain text in every agent; the other tools answer with a few long strings.
+    const spec = OVERSIZE_POST[agentId];
+    return { decision: 'allow', updatedOutput: spec ? spec.shape(POST_WITHHELD) : POST_WITHHELD, message: POST_CAP_NOTE, stats: { withheld: POST_VALUE_CAP } };
+  }
   const posInt = (v, dflt) => (Number.isInteger(v) && v > 0 ? v : dflt);
   const deadlineAt = Date.now() + posInt(opts.postDeadlineMs, postDeadlineMs(agentId));
   let room = posInt(opts.postScanCap, POST_SCAN_CAP);
@@ -2105,11 +2163,23 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
     withheld += s.length;
     return POST_WITHHELD;
   };
+  // The values in a text, or null when it was not checked in time: past the deadline, or when the vault did not answer (then
+  // the text was not checked against its values, so it is not passed on either).
+  const spansOf = async (text) => {
+    try {
+      const found = await raceDeadline(scanOf(engine, text, scanCtx), deadlineAt);
+      if (found !== DEADLINE) return found;
+      abandoned = true;
+    } catch (err) {
+      if (!err || !err.vaultFailed) throw err;
+    }
+    return null;
+  };
   const check = async (s) => {
     if (s === POST_WITHHELD || s.length === 0) return s;
     if (s.length >= 8 && (stopped || Date.now() >= deadlineAt)) return withhold(s, true);
-    const cost = scanCost(s);
-    if (s.length >= 8 && cost > room) return withhold(s, false);
+    const cost = scanCost(s, room);
+    if (s.length >= 8 && cost.text > room) return withhold(s, false);
     // Scanning counts the values this string would add to the vault.
     if (scanCtx === null) {
       if (s.length < 8 && (stopped || Date.now() >= deadlineAt)) return s;
@@ -2123,10 +2193,11 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
         for (const t of outputStrings) {
           // A string under 8 characters is only asked about when the vault holds a short value from an older version.
           if (typeof t !== 'string' || t.length === 0 || (t.length < 8 && !hasShort)) continue;
-          const c = scanCost(t);
+          const c = scanCost(t, budget).text;
           if (c > budget) continue;
           budget -= c;
           todo.push(t);
+          if (t.length > POST_SAMPLE) todo.push(...samplesOf(t));
         }
         const warmed = await raceDeadline(engine.warm(scanCtx, todo), deadlineAt);
         if (warmed === DEADLINE) { abandoned = true; scanCtx = DEADLINE; return s.length < 8 && !hasShort ? s : withhold(s, true); }
@@ -2136,21 +2207,19 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
     // A string under 8 characters is only looked at when the vault holds a short value from an older version.
     if (s.length < 8 && !hasShort) return s;
     if (scanCtx === DEADLINE) return withhold(s, true);
-    // The vault did not answer: this string was not checked against its values, so it is not passed (like a deadline).
-    let found;
-    try {
-      found = await raceDeadline(scanOf(engine, s, scanCtx), deadlineAt);
-    } catch (err) {
-      if (err && err.vaultFailed) return withhold(s, true);
-      throw err;
+    for (const part of s.length > POST_SAMPLE ? samplesOf(s) : []) {
+      const some = await spansOf(part);
+      if (some === null) return withhold(s, true);
+      if (cost.text + cost.found * some.length * (s.length / part.length) > room) return withhold(s, false);
     }
-    if (found === DEADLINE) { abandoned = true; return withhold(s, true); }
-    const spans = found;
+    const spans = await spansOf(s);
+    if (spans === null) return withhold(s, true);
     for (const span of spans) {
       seen.add(s.slice(span.start, span.end));
       if (seen.size > tokenCap) return withhold(s, true);
     }
-    room -= cost;
+    room -= cost.text + cost.found * spans.length;
+    if (spans.length === 0 && typeof engine.tokenizeWith === 'function') return s; // nothing to replace
     const res = await raceDeadline(typeof engine.tokenizeWith === 'function' ? engine.tokenizeWith(s, ctx, spans) : engine.tokenize(s, ctx), deadlineAt);
     if (res === DEADLINE) { abandoned = true; return withhold(s, true); }
     if (!res || typeof res.text !== 'string') throw deps.znError('ZN_ENGINE', 'tokenize returned an unexpected shape');
