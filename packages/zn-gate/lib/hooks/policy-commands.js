@@ -1268,6 +1268,9 @@ function bashDenialText(cmd, opts = {}) {
   // A variable this command sets to a value zn cannot know (a substitution, read, a loop over a list it cannot read) that is
   // followed by text that completes a protected name (`${X}v`, `${X}nv`) is refused as the name written out would be: one
   // literal character is enough here, where an expansion zn knows nothing about is allowed with fewer than two.
+  // Known, accepted limit (maintainer decision): an unknown variable that is a whole word by itself (`cat $a`, `cat "$a"`)
+  // stays allowed. Only text next to it that could complete a protected name is refused here; refusing every bare
+  // unknown variable would block ordinary scripts.
   if (opts.unknownVars && opts.unknownVars.size && /\$/.test(text)) {
     const names = [...opts.unknownVars].filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
     if (names.length) {
