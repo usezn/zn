@@ -10,10 +10,13 @@
 // A device path starts with two separators. One separator is read as a device before `?` (a shell that unquotes
 // \\?\C:\x leaves \?\C:\x) and before `.` followed by a device name; `/./src` and `\.\x` are ordinary paths.
 // A single-separator dot prefix is a device only when a device name follows (\.\PhysicalDrive0, /./pipe/x); \.\x and /./src are not.
+// The text may still be written with every separator doubled (\\\\?\\C:\\x, the form a shell unquotes to \\?\C:\x): up to four
+// separators stand before `?` or `.`, and up to two between the parts after it. A UNC share of another host
+// (\\\\server\\share) has neither `?` nor `.`, so it is not a device path. Python's win_path.py takes the same forms.
 const DEVICE_NAMES = String.raw`(?:(?:PhysicalDrive|Harddisk|CdRom|Tape|COM|LPT)\d+|Volume\{|(?:GLOBALROOT|pipe|mailslot|CON|PRN|AUX|NUL)(?=[\\/]|$))`;
-const DEVICE_RE = new RegExp(String.raw`^(?:[\\/]{1,2}\?|[\\/]{2}\.|[\\/]{1,2}\.(?=[\\/]` + DEVICE_NAMES + String.raw`))[\\/]`, 'i');
-const DEVICE_DRIVE_RE = /^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)/i;
-const PLAIN_DEVICE_RE = /^[\\/]{2}[?.][\\/](?:CON|PRN|AUX|NUL)$/i;
+const DEVICE_RE = new RegExp(String.raw`^(?:[\\/]{1,4}\?|[\\/]{2,4}\.|[\\/]{1,4}\.(?=[\\/]{1,2}` + DEVICE_NAMES + String.raw`))[\\/]{1,2}`, 'i');
+const DEVICE_DRIVE_RE = /^(?:[\\/]{1,4}\?|[\\/]{2,4}\.)[\\/]{1,2}(?:UNC[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]{1,2}([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)/i;
+const PLAIN_DEVICE_RE = /^[\\/]{2,4}[?.][\\/]{1,2}(?:CON|PRN|AUX|NUL)$/i;
 const ADMIN_SHARE_RE = /^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)/i;
 const DOUBLE_LETTER_RE = /^[\\/]{2}([A-Za-z])(?=[\\/]|$)/;
 const MOUNT_RE = /^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)/i;
