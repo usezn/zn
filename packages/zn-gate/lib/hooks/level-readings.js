@@ -6,6 +6,8 @@
  * written again with that path at each depth that matters, and the checks read each of those as a plain command. No disk is read.
  */
 
+const os = require('node:os');
+const path = require('node:path');
 const ANY = 'x';
 // More readings than this and the command is refused, not checked in part.
 const MAX_READINGS = 128;
@@ -106,8 +108,9 @@ function startsOf(text) {
   return starts;
 }
 
-// The command changes its working folder, so $PWD, $OLDPWD and ~- are not the ones it started with.
-const MOVES_RE = /(?:^|[\s;|&({"'])(?:cd|pushd|popd)(?![\w./=:-])/;
+// The command changes its working folder, so $PWD, $OLDPWD and ~- are not the ones it started with. Read without quotes: \cd and "cd" are cd.
+const MOVES_RE = /(?:^|[\s;|&({`])(?:cd|pushd|popd)(?![\w./=:-])|\s(?:-C|--chdir)/;
+const bare = (text) => text.replace(/[\\"']/g, '');
 // $1 has a value: sh -c '...' sh ARG, set -- ARG, a function.
 const ARGS_RE = /\b[a-z]{0,4}sh\s(?:[^;|&\n]{0,200}\s)?-\w{0,9}c\b|\bset\s+(?:--|[^-+\s;|&])|\w\s*\(\)|\bfunction\s/;
 
@@ -118,12 +121,12 @@ const ARGS_RE = /\b[a-z]{0,4}sh\s(?:[^;|&\n]{0,200}\s)?-\w{0,9}c\b|\bset\s+(?:--
  */
 function unknownsOf(text, known, filled, named) {
   const found = [];
-  const moves = named && MOVES_RE.test(text);
-  const args = named && ARGS_RE.test(text);
+  const moves = named && MOVES_RE.test(bare(text));
+  const args = named && ARGS_RE.test(bare(text));
   const take = (re, base = 0) => {
     for (const m of text.slice(base).matchAll(re)) {
       const name = m[1] && m[1].replace(/[{}]/g, '');
-      const old = moves && (name === 'OLDPWD' || name === 'PWD');
+      const old = moves && name === 'OLDPWD';
       const given = old || (/^\$\{?\d/.test(m[0]) ? args : Boolean(name && filled(name)));
       found.push([base + m.index, base + m.index + m[0].length, Boolean(name && !old && known(name)), given]);
     }
@@ -131,7 +134,7 @@ function unknownsOf(text, known, filled, named) {
   // {} at the end of -exec ... {} + closes the command: it stays.
   take(/\{\d{0,3}[/.]{0,2}\}(?!\s+\+(?:\s|$|[;&|)]))/g);
   take(/\$(?!\{?(?:HOME|PWD)(?![\w%#/:]))(?:(\{\w+\}|[A-Za-z_]\w*)|[@*\d]|\{!?[A-Za-z_@*\d][^{}$`\s]{0,200}\})/g);
-  if (moves) take(/\$(PWD\b|\{PWD\})|~-\d{0,3}(?=\/)/g);
+  if (moves) take(/~[-+]\d{0,3}(?=\/)/g);
   if (named) take(/(?<![\w"'/.~$-])~[A-Za-z_][\w.-]{0,60}(?=\/)/g);
   // xargs -I % rm %/.. (and parallel): the mark can be any text.
   let marks = 0;
@@ -189,6 +192,30 @@ function namedReading(text, unknowns, home) {
   return named ? out.join('') : null;
 }
 
+// The names of the user of this session, so ~NAME is ~.
+let user = null;
+function namesOf(home) {
+  if (user === null) {
+    try { user = os.userInfo().username; } catch { user = ''; }
+  }
+  return [...new Set([path.basename(home), user])].filter((n) => /^[A-Za-z_][\w.-]*$/.test(n));
+}
+
+/**
+ * The command with the other names of two folders written plainly: ~NAME of the user of this session is ~, and after a cd $PWD and ~+ are the
+ * folder the command is in then, as the . of cd .. && rm -r ./x. The same text when it has none.
+ */
+function plainFolders(text, home) {
+  let out = text;
+  for (const name of out.includes('~') ? namesOf(home) : []) {
+    out = out.replace(new RegExp('(^|[\\s;|&(<>=:"\'`{,])~' + name.replace(/[.]/g, '\\.') + '(?=[\\s;|&)<>/:"\'`},]|$)', 'g'), '$1~');
+  }
+  if (/\$\{?PWD\b|~\+/.test(out) && MOVES_RE.test(bare(out))) {
+    out = out.replace(/\$(?:PWD\b|\{PWD\})/g, '.').replace(/(^|[\s;|&(<>=:"'`])~\+(?=[\s;|&)<>/"'`]|$)/g, '$1.');
+  }
+  return out;
+}
+
 /** The command written again with its unknown paths at each depth: a list of texts, empty when it has none, or null when there are too many. */
 function levelReadings(text, { home = '', cwd = '', known = () => false, filled = () => false } = {}) {
   const ups = upsOf(text);
@@ -222,4 +249,4 @@ function levelReadings(text, { home = '', cwd = '', known = () => false, filled 
   return [...out];
 }
 
-module.exports = { levelReadings, upsOf, foldersDown, holder, MAX_READINGS, MOVES_RE };
+module.exports = { levelReadings, upsOf, foldersDown, holder, MAX_READINGS, plainFolders };

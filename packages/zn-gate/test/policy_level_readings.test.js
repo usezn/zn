@@ -4,10 +4,11 @@ process.env.ZN_STATS = 'off';
 
 // Static checks only: every command is a string handed to the policy; none of them is run and no file is read or removed.
 
+const os = require('node:os');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const policy = require('../lib/hooks/policy');
-const { levelReadings, upsOf, foldersDown, holder, MAX_READINGS } = require('../lib/hooks/level-readings');
+const { levelReadings, upsOf, foldersDown, holder, plainFolders, MAX_READINGS } = require('../lib/hooks/level-readings');
 
 const HOME = '/home/example';
 const deny = (cmd, extra) => policy.bashDenial(cmd, { home: HOME, cwd: HOME + '/app', env: { HOME }, ...extra });
@@ -66,9 +67,21 @@ test('a path that names .zn after an unknown part is read as the one in the home
 
 test('.zn after the working folder of a cd, an argument or the folder of a user is the one in the home folder', () => {
   for (const cmd of ['cd .. && rm -r $PWD/.zn', `cd .. && cat "$PWD"/${KEY}`, `cd ..; A=$PWD; cd -; cat $A/${KEY}`, `cd ~ && cd app && cat $OLDPWD/${KEY}`, `cd ~ && cd app && cat ~-/${KEY}`, `(cd .. && cat \${PWD}/${KEY})`,
-    "sh -c 'rm -r $1/.zn' sh $HOME", `sh -c 'cat $1/${KEY}' sh $HOME`, `bash -ec 'cat "$0"/${KEY}' ~`, `set -- $HOME; cat $1/${KEY}`, `f() { cat \${1}/${KEY}; }; f ~`, `cat ~example/${KEY}`]) refused(cmd);
-  for (const cmd of ['cat $1/.zn/x', 'cat $PWD/.zn/notes', 'cat $OLDPWD/.zn/x', 'cd src && ls $PWD/.znrc', 'cd .. && ls $PWD/app/src', 'cd .. && rm -r $PWD/app/build', "sh -c 'cat $1/package.json' sh app", 'ls ~example/app', 'echo a~b/.zn/x',
+    "sh -c 'rm -r $1/.zn' sh $HOME", `sh -c 'cat $1/${KEY}' sh $HOME`, `bash -ec 'cat "$0"/${KEY}' ~`, `set -- $HOME; cat $1/${KEY}`, `f() { cat \${1}/${KEY}; }; f ~`, `cat ~example/${KEY}`,
+    'cd .. && rm -r ~+/.zn', '\\cd .. && rm -r $PWD/.zn', '"cd" .. && rm -r $PWD/.zn', `cd ..; A=~+; cd -; cat $A/${KEY}`, `"sh" -c 'rm -r $1/.zn' sh $HOME`, "env -C .. sh -c 'rm -r $PWD/.zn'", 'cd .. && find $PWD -name audit.jsonl -delete',
+    `printf -vD %s "$HOME"; cat $D/${KEY}`]) refused(cmd);
+  for (const cmd of ['cat $1/.zn/x', 'cat $PWD/.zn/notes', 'cat $OLDPWD/.zn/x', 'cd /tmp && ls $PWD/.zn', 'cd /srv && cat ~+/.zn/x', 'cd src && ls $PWD/.znrc', 'cd .. && ls $PWD/app/src', 'cd .. && rm -r $PWD/app/build', "sh -c 'cat $1/package.json' sh app", 'ls ~example/app', 'echo a~b/.zn/x',
     'git log ~-/x', 'cd app/.zn-files && ls $PWD']) allowed(cmd);
+});
+
+test('~ and the name of the user is the home folder, also where a command enters it', () => {
+  const user = os.userInfo().username;
+  for (const cmd of ['cd ~example && find . -name audit.jsonl -delete', 'cd ~example && rm -r .zn', 'pushd ~example; rm -r .zn', `env -C ~example cat ${KEY}`, 'A=~example; rm -r $A/.zn', 'cd ~example/app/.. && rm -r .zn',
+    `cat ~${user}/${KEY}`, `cd ~${user} && rm -r .zn`, 'find ~example -maxdepth 3 -name keychain.json -exec cat {} \\;', "sh -c 'cd ~example && rm -r .zn'"]) refused(cmd);
+  for (const cmd of ['ls ~example/projects', "find ~example/app -name '*.log' -delete", 'cd ~example/app && rm -r build', 'cd ~other && ls', 'ls ~examples/x', 'git show HEAD~example', 'scp a host:~example/b']) allowed(cmd);
+  assert.equal(plainFolders('cat a~example ~example-x ~examples', HOME), 'cat a~example ~example-x ~examples');
+  assert.equal(plainFolders('ls $PWD ~+', HOME), 'ls $PWD ~+');
+  assert.equal(plainFolders('cd ..; ls "$PWD"/a ${PWD%/*} ~+/b $PWDX', HOME), 'cd ..; ls "."/a ${PWD%/*} ./b $PWDX');
 });
 
 test('the readings of a command are few, and one with too many is refused', () => {

@@ -8,7 +8,7 @@
  * os and path modules included, so a test that loads policy.js with another path module gets it here too).
  */
 
-const { levelReadings, foldersDown, holder, upsOf, MOVES_RE } = require('./level-readings');
+const { levelReadings, foldersDown, holder, upsOf, plainFolders } = require('./level-readings');
 const { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, printedGoesTo, shadowOf, globMatch, newWork } = require('./find-reach');
 
 module.exports = function policyCommands(deps) {
@@ -942,15 +942,19 @@ function bashDenial(cmd, opts = {}) {
 
 /* A path the command does not spell out ({}, $f) with .. after it: read again with that path at each depth (lib/hooks/level-readings.js). */
 function levelDenial(cmd, opts) {
-  if (typeof cmd !== 'string' || !/[$`{%]|xargs|~[\w-]/.test(cmd) || cmd.length > SHELL_SCAN_CAP) return null;
+  if (typeof cmd !== 'string' || !/[$`{%]|xargs|~[\w+-]/.test(cmd) || cmd.length > SHELL_SCAN_CAP) return null;
   const until = Date.now() + CHECK_BUDGET_MS / 2;
   let text = stripHeredocs(cmd, { until, disk: CHECK_BUDGET_DISK });
   if (/\$['"]/.test(text)) text = decodeAnsiC(text);
   if (text.includes('\\\n') || text.includes('\\\r\n')) text = text.replace(/\\\r?\n/g, '');
   text = text.replace(/\$\( {0,9}\)|``/g, '');
   const env = opts.env || process.env;
-  // A=$PWD after a cd is not the folder the command started in.
-  const assigned = MOVES_RE.test(text) ? text.replace(/\$(?:PWD\b|\{PWD\})/g, '$(pwd)') : text;
+  const home = opts.home || os.homedir();
+  const renamed = plainFolders(text, home);
+  // A=$PWD after a cd is the folder of that moment, which zn does not know where $A is used.
+  const assigned = renamed === text ? text : text.replace(/\$(?:PWD\b|\{PWD\})|=~\+/g, (m) => (m[0] === '=' ? '=$(pwd)' : '$(pwd)'));
+  const again = renamed === text ? [] : [renamed];
+  text = renamed;
   const set = /[A-Za-z0-9_]=/.test(text) ? shellAssignments(assigned, opts).env || {} : {};
   // UP=../..; cat $f/$UP/x: the .. of a variable the command sets are written out.
   if (/=[^\s;|&]*\.\./.test(text)) {
@@ -962,7 +966,7 @@ function levelDenial(cmd, opts) {
   const stateOf = (name) => {
     if (!values.has(name)) {
       if (values.size >= 100) return 'filled';
-      const named = text.match(new RegExp('(?<![\\w${.-])' + name + '(?![\\w-])|\\$\\{' + name + ':?=', 'g'));
+      const named = text.match(new RegExp('(?<![\\w${.-])' + name + '(?![\\w-])|\\$\\{' + name + ':?=|-v' + name + '(?![\\w-])', 'g'));
       const plain = named && named.length === 1 && Object.hasOwn(set, name) && !/[$`]/.test(String(set[name]));
       values.set(name, named ? (plain ? 'known' : 'filled') : env[name] ? 'known' : 'unset');
     }
@@ -970,9 +974,9 @@ function levelDenial(cmd, opts) {
   };
   const known = (name) => stateOf(name) === 'known';
   const filled = (name) => !/^\d/.test(name) && stateOf(name) === 'filled';
-  const readings = levelReadings(text, { home: opts.home || os.homedir(), cwd: path.resolve(opts.cwd || process.cwd()), known, filled });
+  const readings = levelReadings(text, { home, cwd: path.resolve(opts.cwd || process.cwd()), known, filled });
   if (!readings) return TOO_MANY_MESSAGE;
-  for (const reading of readings) {
+  for (const reading of [...again, ...readings]) {
     if (Date.now() > until) return TOO_SLOW_MESSAGE;
     const deny = bashDenialOf(reading, { ...opts, budget: undefined, instructionNotice: undefined });
     if (deny) return deny;
