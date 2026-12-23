@@ -1136,6 +1136,8 @@ function operands(args, head) {
    that is not closed is read to the end of the line. */
 const SUBST_MAX_NEST = 8;
 const SUBST_MAX_CANDIDATES = 4096;
+// The candidates of one target together: thousands of substitutions in a very long name are not worked out.
+const SUBST_MAX_CHARS = 4000000;
 const SUBST_WORD_STOP = new Set([' ', '\t', '\n', '\r', ';', '&', '|', '<', '>', '(', ')']);
 
 /* Index of the ) that closes a ( whose body starts at i, or -1 (not closed, or nested too deep to read). */
@@ -1351,15 +1353,19 @@ function substTokens(text) {
    and after it (the other substitutions count as empty). Returns null when there are more than the cap. */
 function substCandidates(parts) {
   const out = new Set();
-  const lits = parts.map((p) => (p.lit === undefined ? '' : p.lit));
-  out.add(lits.join(''));
-  for (let k = 0; k < parts.length; k++) {
-    if (parts[k].sub === undefined) continue;
-    const pre = lits.slice(0, k).join('');
-    const post = lits.slice(k + 1).join('');
-    for (const t of substTokens(parts[k].sub)) {
+  const all = parts.map((p) => (p.lit === undefined ? '' : p.lit)).join('');
+  out.add(all);
+  let at = 0; // where the part stands in the literal text
+  let tried = 0;
+  let written = 0;
+  for (const part of parts) {
+    if (part.lit !== undefined) at += part.lit.length;
+    if (part.sub === undefined) continue;
+    for (const t of substTokens(part.sub)) {
+      written += all.length + t.length;
+      if (++tried > SUBST_MAX_CANDIDATES || written > SUBST_MAX_CHARS) return null;
       out.add(t);
-      out.add(pre + t + post);
+      out.add(all.slice(0, at) + t + all.slice(at));
       if (out.size > SUBST_MAX_CANDIDATES) return null;
     }
   }

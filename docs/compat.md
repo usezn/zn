@@ -632,7 +632,8 @@ Gemini CLI and Antigravity: 15 seconds, so 11; OpenCode: 20, so 16; Codex CLI, C
 26). If the check has not finished by then, including when the input never ends, zn answers the event with
 the block of its own agent (exit code 2, or the agent's deny answer) and exits: a tool call or prompt is
 blocked, a Stop event is only warned about, and the output of a tool that already ran is replaced by a short
-notice. The same answer is given when the hook is told to stop (SIGTERM, SIGHUP, SIGINT). The vault is
+notice. A check of the rules that is still computing at that moment, for example on a very long command, is stopped
+too (since 1.19.0). The same answer is given when the hook is told to stop (SIGTERM, SIGHUP, SIGINT). The vault is
 waited for at most until 3 seconds before that, so a slow vault ends as "not checked" with its own reason.
 The launcher scripts (the POSIX ones, and on Windows ZCode's) add a second deadline, 2 seconds before the
 agent's timeout, that stops the whole hook (and anything it started) and answers the same block, for the case
