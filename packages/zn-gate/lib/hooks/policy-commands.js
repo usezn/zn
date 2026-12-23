@@ -26,6 +26,7 @@ module.exports = function policyCommands(deps) {
     vaultMessage, TOO_LONG_MESSAGE, CHECK_BUDGET_MS, TOO_MANY_MESSAGE, CHECK_BUDGET_DISK, TOO_SLOW_MESSAGE,
     shellPatchMessage, SHELL_CODE_DEPTH, TOO_NESTED_MESSAGE, SHELL_NAMES, programName, FALLBACK_LAUNCHERS,
     FALLBACK_HEAVY_MAX, launcherCodes, BRACE_LAUNCHERS, WIN_SEPARATOR_BEFORE_WILDCARD_RE, WIN_SEPARATOR_READING, thisMachine,
+    egressSubstitutions,
   } = deps;
 
 /* The words of the command that stand after a cd (or pushd, popd, env -C, git -C), as seq + text keys. */
@@ -327,7 +328,49 @@ function dequoteShell(text) {
   }
   return out;
 }
+/* The bodies of the $( ), backtick, <( ) and >( ) substitutions of a text, and of the substitutions inside them: each one is a
+   command of its own, so it is judged like one. At most NESTED_BODIES_MAX bodies: past that, null (the caller refuses). */
+const NESTED_BODIES_MAX = 128;
+function nestedCommandBodies(text) {
+  const out = [];
+  const queue = [String(text)];
+  const seen = new Set();
+  while (queue.length) {
+    const t = queue.shift();
+    if (seen.has(t)) continue;
+    seen.add(t);
+    const found = egressSubstitutions(t);
+    for (const m of t.matchAll(/[<>]\(/g)) {
+      let depth = 1;
+      let j = m.index + 2;
+      for (; j < t.length && depth > 0; j++) {
+        if (t[j] === '(') depth++;
+        else if (t[j] === ')') depth--;
+      }
+      found.push(t.slice(m.index + 2, depth === 0 ? j - 1 : j));
+    }
+    for (const b of found) {
+      if (out.length >= NESTED_BODIES_MAX) return null;
+      out.push(b);
+      queue.push(b);
+    }
+  }
+  return out;
+}
 function adminCommand(cmd) {
+  const text = String(cmd || '');
+  const direct = adminCommandText(text);
+  if (direct || !/\$\(|`|[<>]\(/.test(text) || text.length > 100 * 1024) return direct;
+  const bodies = nestedCommandBodies(text);
+  // More nested commands than zn reads: refused rather than read in part.
+  if (bodies === null) return 'zn-gate package';
+  for (const body of bodies) {
+    const r = adminCommandText(body);
+    if (r) return r;
+  }
+  return null;
+}
+function adminCommandText(cmd) {
   const text = String(cmd || '');
   for (const t of text.length <= 100 * 1024 ? [text, dequoteShell(text)] : [text]) {
     const m = ZN_ADMIN_RE.exec(t);
@@ -991,6 +1034,79 @@ function shellAssignments(cmd, opts) {
 }
 const PRINTF_V_RE = /(^|[\s;&|(){}])printf\s+-v\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s+([^;&|\n]*)/g;
 
+/* Variables a loop or a read sets: `for a in .en notes; do cat ${a}v; done`, `select a in ...`, `for a; do`, `read a`. A loop
+   whose words are all written out gives its variable each of them (a Map from the name to the list); a name set any
+   other way (positional parameters, a substitution, a glob, `read`, a value zn cannot list) maps to null: unknown, like
+   a variable set by a command substitution. A name that two loops set holds the values of both. */
+const LOOP_IN_RE = /(?:^|[\s;&|(){}])(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s+in\b([^;\n]*)/g;
+const LOOP_BARE_RE = /(?:^|[\s;&|(){}])(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s*(?:;|\n|\bdo\b)/g;
+const READ_RE = /(?:^|[\s;&|(){}])(?:read|mapfile|readarray)(?![\w-])([^;&|\n<>]*)/g;
+const LOOP_MAX_VALUES = 16;
+const LOOP_MAX_READINGS = 64;
+
+/* The words of a `for NAME in WORDS` list, or null when one of them is not plain text zn can list. */
+function loopWordList(text, opts) {
+  const words = [];
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    while (i < n && /\s/.test(text[i])) i++;
+    if (i >= n) break;
+    let w = '';
+    let wild = false;
+    while (i < n && !/\s/.test(text[i])) {
+      const c = text[i];
+      if (c === "'") {
+        const e = text.indexOf("'", i + 1);
+        if (e < 0) return null;
+        w += text.slice(i + 1, e);
+        i = e + 1;
+      } else if (c === '"') {
+        const e = text.indexOf('"', i + 1);
+        if (e < 0) return null;
+        const q = text.slice(i + 1, e);
+        if (/[$`\\]/.test(q)) return null;
+        w += q;
+        i = e + 1;
+      } else {
+        if (/[$`\\*?[\]()<>|&]/.test(c)) return null;
+        if (c === '{' || c === '}') wild = true;
+        w += c;
+        i++;
+      }
+    }
+    if (wild) {
+      const alts = expandBraces(w, LOOP_MAX_VALUES);
+      if (alts === null) return null;
+      for (const a of alts) words.push(a);
+    } else {
+      words.push(w);
+    }
+    if (words.length > LOOP_MAX_VALUES) return null;
+  }
+  if (!words.length) return null;
+  const home = opts.home || os.homedir();
+  return words.map((w) => expandHome(w, home));
+}
+
+function shellLoopVars(cmd, opts) {
+  const out = new Map();
+  const add = (name, values) => {
+    if (!out.has(name)) { out.set(name, values); return; }
+    const old = out.get(name);
+    out.set(name, old === null || values === null ? null : Array.from(new Set(old.concat(values))));
+  };
+  const text = String(cmd);
+  for (const m of text.matchAll(LOOP_IN_RE)) add(m[1], loopWordList(m[2].replace(/\bdo\b[\s\S]*$/, ''), opts));
+  for (const m of text.matchAll(LOOP_BARE_RE)) add(m[1], null);
+  for (const m of text.matchAll(READ_RE)) {
+    // The words that are not options are the names (an option's argument may be taken for one: that only adds a name).
+    const names = m[1].split(/\s+/).filter((w) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(w));
+    for (const name of names.length ? names : ['REPLY']) add(name, null);
+  }
+  return out;
+}
+
 /* The command read as written, then with ${IFS}, $IFS and ${IFS:0:1} read as the spaces they stand for (tee${IFS}~/.zn/config.json). */
 function bashDenialOf(cmd, opts = {}) {
   const found = bashDenialSpaces(cmd, opts);
@@ -1031,9 +1147,39 @@ function bashDenialText(cmd, opts = {}) {
     opts = { ...opts, env: env0, pwdSet: true };
   }
   // Variables the command sets itself (X=$HOME; rm -rf $X/.zn, export D=~/.zn) are expanded like the environment's.
+  // The value a loop gave its variable in this reading (see below) is known to the assignments that follow it.
+  if (opts.loopPick) opts = { ...opts, env: { ...(opts.env || process.env), ...Object.fromEntries(opts.loopPick) } };
   const assigned = shellAssignments(cmd, opts);
   // More NAME=value words than zn works out: the later ones would go unread, so the command is refused.
   if (assigned.capped) return TOO_MANY_MESSAGE;
+  // A loop variable (for a in .en notes; do cat ${a}v; done) holds each of its words in turn: the command is checked once
+  // for each of them, and refused when any is. A variable set some other way too, or one zn cannot list, is unknown.
+  const toPick = [];
+  for (const [name, values] of shellLoopVars(cmd, opts)) {
+    if (values === null || assigned.unknown.has(name) || (assigned.env && name in assigned.env)) {
+      assigned.unknown.add(name);
+      if (assigned.env) delete assigned.env[name];
+    } else if (!(opts.loopPick && opts.loopPick.has(name))) {
+      toPick.push([name, values]);
+    }
+  }
+  if (toPick.length) {
+    let total = 1;
+    for (const [, values] of toPick) total *= values.length;
+    if (total > LOOP_MAX_READINGS) {
+      for (const [name] of toPick) assigned.unknown.add(name);
+    } else {
+      const idx = toPick.map(() => 0);
+      for (let k = 0; k < total; k++) {
+        const pick = new Map(toPick.map(([name, values], i) => [name, values[idx[i]]]));
+        for (const [name, v] of opts.loopPick || []) pick.set(name, v);
+        const deny = bashDenialText(cmd, { ...opts, loopPick: pick });
+        if (deny) return deny;
+        for (let i = idx.length - 1; i >= 0; i--) { if (++idx[i] < toPick[i][1].length) break; idx[i] = 0; }
+      }
+      return null;
+    }
+  }
   if (assigned.env || assigned.unknown.size) {
     const env = { ...(opts.env || process.env), ...(assigned.env || {}) };
     for (const name of assigned.unknown) delete env[name];
@@ -1117,6 +1263,29 @@ function bashDenialText(cmd, opts = {}) {
       if (!cmdCaretsApply(v)) continue;
       const c = dropCmdCarets(v.replace(/(\/[ck]\s+)"([\s\S]*)"(\s*)$/i, '$1$2$3'));
       readings.push(allWords(c, false), allWords(c, true));
+    }
+  }
+  // A variable this command sets to a value zn cannot know (a substitution, read, a loop over a list it cannot read) that is
+  // followed by text that completes a protected name (`${X}v`, `${X}nv`) is refused as the name written out would be: one
+  // literal character is enough here, where an expansion zn knows nothing about is allowed with fewer than two.
+  // Known, accepted limit (maintainer decision): an unknown variable that is a whole word by itself (`cat $a`, `cat "$a"`)
+  // stays allowed. Only text next to it that could complete a protected name is refused here; refusing every bare
+  // unknown variable would block ordinary scripts.
+  if (opts.unknownVars && opts.unknownVars.size && /\$/.test(text)) {
+    const names = [...opts.unknownVars].filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+    if (names.length) {
+      const ref = new RegExp('\\$(?:\\{(?:' + names.join('|') + ')(?![A-Za-z0-9_])[^}]*\\}|(?:' + names.join('|') + ')(?![A-Za-z0-9_]))', 'g');
+      const marked = text.replace(ref, WILD);
+      if (marked !== text) {
+        for (const r of [allWords(marked, false), allWords(marked, true)]) {
+          if (r.truncated) return TOO_MANY_MESSAGE;
+          for (const x of r) {
+            if (typeof x.text === 'string' && WILD_ANY_RE.test(x.text) && !x.redirectTarget && wildWordProtected(x.text, 1)) {
+              return WILD_MESSAGE(x.text.replace(/[\u0001\u0002]/g, '*'));
+            }
+          }
+        }
+      }
     }
   }
   // A reading that could not be split to the end is refused, not checked in part.
@@ -1880,7 +2049,7 @@ const WILD_NAMES = [
 const WILD_SAFE_END_RE = /\.(?:example|sample|template)$/;
 const WILD_SEGMENT_MAX = 512;
 // Can the segment (marks match any text) spell the name, with two or more of its literal characters inside the first `core` characters of the name?
-function wildSegmentMatches(seg, t) {
+function wildSegmentMatches(seg, t, minLit = 2) {
   const n = seg.length;
   const m = t.name.length;
   const memo = new Map();
@@ -1889,7 +2058,7 @@ function wildSegmentMatches(seg, t) {
     const hit = memo.get(key);
     if (hit !== undefined) return hit;
     let r;
-    if (i === n) r = j === m && c >= 2;
+    if (i === n) r = j === m && c >= minLit;
     else if (seg[i] === WILD || seg[i] === WILDQ) r = f(i + 1, j, c) || (j < m && f(i, j + 1, c));
     else if (j < m) r = seg[i] === t.name[j] && f(i + 1, j + 1, Math.min(2, c + (j < t.core ? 1 : 0)));
     else r = t.tail && f(i + 1, j, c);
@@ -1915,10 +2084,10 @@ function wildPieceGlobMatches(piece) {
 // spaces, so the segment is also read piece by piece: the start up to the first splitting mark, each piece between two of them, and the
 // rest after the last, each with "any text" kept on the cut side. The safe endings (.example ...) apply only to a piece that really ends
 // the word, never to the whole segment, because splitting happens before them.
-function wildSegmentProtected(seg) {
+function wildSegmentProtected(seg, minLit = 2) {
   const check = (piece, safe) => {
     if (safe && WILD_SAFE_END_RE.test(piece)) return false;
-    for (const t of WILD_NAMES) if (wildSegmentMatches(piece, t)) return true;
+    for (const t of WILD_NAMES) if (wildSegmentMatches(piece, t, minLit)) return true;
     return wildPieceGlobMatches(piece);
   };
   if (check(seg, true)) return true;
@@ -1932,7 +2101,7 @@ function wildSegmentProtected(seg) {
   }
   return false;
 }
-function wildWordProtected(text) {
+function wildWordProtected(text, minLit = 2) {
   const parts = text.indexOf('=') >= 0 ? [text, text.slice(text.indexOf('=') + 1)] : [text];
   for (const part of parts) {
     let afterMark = false;
@@ -1948,7 +2117,7 @@ function wildWordProtected(text) {
       afterMark = true;
       const seg = raw.toLowerCase().replace(/^["']+|["']+$/g, '');
       if (seg.length > WILD_SEGMENT_MAX) return true;   // too long to follow: refused, not checked in part
-      if (wildSegmentProtected(seg)) return true;
+      if (wildSegmentProtected(seg, minLit)) return true;
     }
   }
   return false;
