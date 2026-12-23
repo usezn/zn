@@ -376,10 +376,10 @@ def _src_at(runs: List[List[Any]], p: int, end: bool) -> int:
         return p
     r = runs[lo - 1]
     if end and p <= r[1]:
-        return r[3]
+        return cast(int, r[3])
     if not end and p < r[1]:
-        return r[2]
-    return r[3] + (p - r[1])
+        return cast(int, r[2])
+    return cast(int, r[3] + (p - r[1]))
 
 
 def _split_runs(runs: List[List[Any]], edits: List[Tuple[int, int, str, Optional[Dict[str, Any]]]]) -> List[List[Any]]:
@@ -1185,7 +1185,7 @@ _JSON_ESCAPE_RE = _rc(r'(?<!\\)\\+(?:[nrtfb]|u(?!00(?:07|1[bB]|9[b-dB-D]))[0-9a-
 _JSON_ESCAPE_HINT_RE = _rc(r'\\(?:[nrtfb]|u[0-9a-fA-F]{4})(?:[A-Za-z0-9\x1b]|[^\x00-\x7e]|\\(?:u00|x1|03))')
 
 
-def _json_escape_space(m: re.Match) -> str:
+def _json_escape_space(m: 're.Match[str]') -> str:
     """An escape as white space of the same length: a tab ends in a tab, a line break in a form feed and any other
     character is a space (see jsonEscapeSpace in lib/invisible.js)."""
     s = m.group(0)

@@ -97,7 +97,7 @@ class NeverLess(unittest.TestCase):
     def test_differential_every_token_masked_without_escape_views_stays_masked(self):
         bad = []
         for t in corpus(1500):
-            base = rules._without_escape_views(lambda: redact_secrets(t)[0])
+            base = rules._without_escape_views(lambda t=t: redact_secrets(t)[0])
             fix = redact_secrets(t)[0]
             for tok in TOKEN_RE.findall(t):
                 if tok not in base and tok in fix:

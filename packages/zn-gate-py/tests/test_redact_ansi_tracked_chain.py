@@ -72,7 +72,7 @@ class TrackedChain(unittest.TestCase):
     def test_rows(self):
         for name, (text, values) in ROWS.items():
             for surface, f in SURFACES.items():
-                base = rules._without_escape_views(lambda: f(text))
+                base = rules._without_escape_views(lambda f=f, text=text: f(text))
                 out = f(text)
                 self.assertIsNone(shown(out, [v for v in values if shown(base, [v]) is None]), "%s/%s: %r" % (name, surface, out))
                 self.assertTrue(out.endswith(" end"), "%s/%s: %r" % (name, surface, out))
@@ -82,7 +82,7 @@ class TrackedChain(unittest.TestCase):
         for surface, f in SURFACES.items():
             bad = []
             for text, values in texts:
-                base = rules._without_escape_views(lambda: f(text))
+                base = rules._without_escape_views(lambda f=f, text=text: f(text))
                 out = f(text)
                 for v in values:
                     if shown(base, [v]) is None and shown(out, [v]) is not None:

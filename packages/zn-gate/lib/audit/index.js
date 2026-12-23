@@ -172,10 +172,6 @@ function keepValue(v) {
   const t = v.replace(/^\\{0,7}["']|\\{0,7}["']$/g, '');
   return !t || /^(?:\$\{?[A-Za-z_]|%[A-Za-z_]|\[REDACTED|__ZN_|<)/.test(t);
 }
-function redactByContext(s) {
-  for (const re of CONTEXT_RES) s = s.replace(re, (m, lead, v) => (keepValue(v) ? m : lead + '[REDACTED]'));
-  return s;
-}
 
 // Never clip before redacting: a value cut in half is no longer recognised. Only where far less than
 // REDACT_SPAN is shown afterwards, text is cut first, at a space, after its whitespace is collapsed as

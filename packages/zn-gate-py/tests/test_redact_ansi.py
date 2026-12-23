@@ -127,7 +127,7 @@ class RedactAnsi(unittest.TestCase):
         self.assertEqual(bad[:5], [], "%d leaks" % len(bad))
 
     def test_a_sequence_inside_a_secret_goes_with_it(self):
-        for name, secret, seq_name, kind, text in each_case():
+        for name, _secret, seq_name, kind, text in each_case():
             if kind != "inside":
                 continue
             out = redact_secrets(text)[0]
