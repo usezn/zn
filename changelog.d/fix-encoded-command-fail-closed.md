@@ -1,2 +1,0 @@
-### Security
-- A PowerShell command run with an encoded command (`-EncodedCommand`, `-enc`, `-e` and the other accepted spellings) whose value cannot be decoded is now refused with the reason that it could not be decoded, instead of being allowed. Before, text that was not valid base64 (or not valid UTF-16 text once decoded) skipped the check on what the command would run. Valid encoded commands are still allowed or blocked by what they contain. The change is in both the Node.js and Python rules.

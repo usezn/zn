@@ -1,2 +1,0 @@
-### Security
-- The containment check on a relative path (the check that decides whether a path leaves its base folder) now treats a path that starts with a separator as outside, and the npm package treats `../x` as outside on Windows, as the Python package already did. Both packages now give the same answer for the same path. Paths made by `path.relative` and `os.path.relpath` never take these shapes, so no existing behaviour changes.
