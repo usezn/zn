@@ -3649,8 +3649,8 @@ function supervisorAnswer(agentId, adapter, text) {
 // The package files under lib/ that loading the vault client reads (client.js and what it requires when it loads). Keep in step with
 // lib/vault/client.js: hooks_vault_lazy.test.js compares this list with what a require of the client loads.
 const VAULT_CLIENT_FILES = ['vault/client.js', 'vault/store.js', 'vault/winacl.js', 'errors.js', 'exe.js', 'linear-text.js'];
-// Modules that only some calls need: the installer of the hooks, the canary file, signed instruction files and the reading of find.
-const LATE_FILES = ['agents/launcher.js', 'canary.js', 'instruction-signatures.js', 'hooks/find-reach.js'];
+// Modules that only some calls need: the installer of the hooks, the canary file, signed instruction files, the reading of find and the names of secrets in an environment.
+const LATE_FILES = ['agents/launcher.js', 'canary.js', 'instruction-signatures.js', 'hooks/find-reach.js', 'audit/patterns.js'];
 // The rules of the hooks and what they require. hooks_rules_late.test.js compares this list with what a require of policy.js loads.
 const RULE_FILES = [
   'hooks/policy.js', 'hooks/policy-paths.js', 'hooks/policy-shell.js', 'hooks/policy-commands.js', 'hooks/level-readings.js', 'loader-env.js',
