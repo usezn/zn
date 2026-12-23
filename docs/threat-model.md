@@ -603,9 +603,10 @@ An optional setting lets zn-gate answer "yes" to a small set of Bash commands th
   - a path to zn's files written in a form that the hooks do not recognise in other commands either;
   - a path to zn's files that the text only shows in parts, which a function or another program such as `sed` puts together;
   - a path that does not spell out the name `.zn` after a part zn cannot work out, such as a wildcard after a variable;
-  - a program other than `sudo`, `env` and `doas` that changes the working folder;
+  - a program other than `sudo`, `env` and `doas` that changes the working folder before it runs `find`;
+  - a program that changes the working folder before it runs a shell or another command, other than `env -C` written plainly;
   - a variable without quotes given as the value of a `find` option, which could hold more options;
-  - a command that hides the word `find`, for example behind an alias, a variable or a pattern in a path, or that reaches a
+  - a command that hides the word `find`, `cd` or the name of the shell, for example behind an alias, a variable or a pattern in a path, or that reaches a
     shell as text: through a here-string, through `echo`, or with its folder in the parameters of `sh -c`;
   - other tools that search or synchronise folders, such as `fd`, `locate` or `rsync --delete`.
 - **Auto-allow refuses when the agent's settings set startup variables.** The experimental auto-allow of read-only `Bash` commands runs a program by its full system path, but a variable such as `LD_PRELOAD`, `BASH_ENV` or `NODE_OPTIONS` in the `env` of the account's or the project's Claude Code settings would still change how that program starts. When any of those settings files (the account's, and `.claude/settings.json` and `.claude/settings.local.json` in the session folder or above it) names such a variable, or cannot be read or parsed, zn gives no answer and Claude Code asks as it always does. The values are not judged.
