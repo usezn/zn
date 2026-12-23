@@ -661,15 +661,15 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       const files = realPackage();
       assert.ok(files.has(RUNNER) && files.has('lib/compile-cache.js') && files.has('lib/agents/launcher.js'));
       assert.deepStrictEqual(loaderProblems(files), []);
-      const fn = builder.vaultCheckFunction(files.get(RUNNER).toString('utf8'));
-      assert.ok(fn && fn.body.startsWith('function checkVaultClientFiles() {\n') && fn.body.endsWith('\n}\n'), 'checkVaultClientFiles was not found');
+      const fn = builder.fileCheckFunction(files.get(RUNNER).toString('utf8'));
+      assert.ok(fn && fn.body.startsWith('function checkPackageFiles(files) {\n') && fn.body.endsWith('\n}\n'), 'checkPackageFiles was not found');
       assert.ok(fn.body.includes("require('module')._extensions['.js']"), 'the runner still reads the loader through the module built-in');
     });
 
-    await test('loader access is refused everywhere but the reviewed checkVaultClientFiles of the hook runner', async () => {
+    await test('loader access is refused everywhere but the reviewed checkPackageFiles of the hook runner', async () => {
       const files = realPackage();
       const runner = files.get(RUNNER).toString('utf8');
-      const fn = builder.vaultCheckFunction(runner).body;
+      const fn = builder.fileCheckFunction(runner).body;
       const refused = (rel, text, re) => {
         const p = loaderProblems(new Map([...files, [rel, Buffer.from(text)]]));
         assert.ok(p.some((x) => x.startsWith(rel + ':') && re.test(x)), rel + ' with ' + JSON.stringify(text.slice(-120)) + ' was accepted: ' + JSON.stringify(p));
@@ -679,7 +679,7 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       // the function changed by one byte, renamed, in another file, twice, or with CRLF line ends: refused
       refused(RUNNER, runner.replace(fn, fn.replace('paths: []', 'paths: [ ]')), /built-in|loader/);
       refused(RUNNER, runner.replace(fn, fn.replace("['.js']", "['.json']")), /built-in|loader/);
-      refused(RUNNER, runner.replace(fn, fn.replace('function checkVaultClientFiles()', 'function checkVaultClientFiles2()')), /built-in|loader/);
+      refused(RUNNER, runner.replace(fn, fn.replace('function checkPackageFiles(files)', 'function checkPackageFiles2(files)')), /built-in|loader/);
       refused('lib/extra.js', "'use strict';\n" + fn, /built-in|loader/);
       refused(RUNNER, runner + fn, /built-in|loader/);
       refused(RUNNER, runner.replace(/\n/g, '\r\n'), /CRLF line ends/);
