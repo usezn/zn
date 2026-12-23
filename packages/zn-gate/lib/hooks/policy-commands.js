@@ -8,6 +8,9 @@
  * os and path modules included, so a test that loads policy.js with another path module gets it here too).
  */
 
+const { levelReadings, foldersDown, holder, upsOf, plainFolders } = require('./level-readings');
+const { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, printedGoesTo, shadowOf, globMatch, newWork } = require('./find-reach');
+
 module.exports = function policyCommands(deps) {
   const {
     fs, os, path, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
@@ -29,16 +32,36 @@ module.exports = function policyCommands(deps) {
     egressSubstitutions,
   } = deps;
 
+/* For each word, whether it belongs to an env or git command: one of its own, or (unless `own`) one that find -exec or xargs runs. */
+function ofEnvOrGit(words, own = false) {
+  let seq = null;
+  let next = false; // the next word is the program that -exec runs
+  let xargs = false;
+  let inside = false;
+  return words.map((x) => {
+    if (x.seq !== seq) { seq = x.seq; next = xargs = inside = false; }
+    const text = String(x.text);
+    const isIt = /^(?:env|git)$/i.test(text.split('/').pop());
+    if ((next || xargs) && isIt) inside = !own;
+    else if (/^\\?;$/.test(text)) inside = false;
+    next = /^-(?:exec|ok)(?:dir)?$/.test(text);
+    if (/^xargs$/i.test(text.split('/').pop())) xargs = true;
+    return inside || /^(?:env|git)$/i.test(bareHead(x.head));
+  });
+}
+
 /* The words of the command that stand after a cd (or pushd, popd, env -C, git -C), as seq + text keys. */
 function wordsAfterCd(readings) {
   const keys = new Set();
   for (const words of readings) {
     let seen = false;
-    for (const x of words) {
+    const elsewhere = ofEnvOrGit(words);
+    for (let k = 0; k < words.length; k++) {
+      const x = words[k];
       if (seen && typeof x.text === 'string') keys.add(x.seq + ':' + x.text);
       const word = String(x.text).replace(/^[({]+/, '').toLowerCase();
       if (CD_CMDS.has(word) || word === 'popd' || word === 'pop-location') seen = true;
-      else if (/^(?:env|git)$/i.test(bareHead(x.head)) && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
+      else if (elsewhere[k] && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
     }
   }
   return keys;
@@ -949,7 +972,7 @@ function keychainQuery(cmd, env) {
  * an agent memory or instruction file leaves the notice from instructionWriteNotice in `opts.instructionNotice.hit`.
  */
 function bashDenial(cmd, opts = {}) {
-  let found = bashDenialOf(cmd, opts);
+  let found = bashDenialOf(cmd, opts) || levelDenial(cmd, opts);
   // A substitution zn cannot work out is judged last, so a command that is refused for another reason keeps that message.
   if (!found && /\$\(|`/.test(String(cmd || ''))) {
     found = suspectSubstitutionDenial(stripHeredocs(String(cmd), { until: Date.now() + CHECK_BUDGET_MS, disk: CHECK_BUDGET_DISK }));
@@ -958,6 +981,50 @@ function bashDenial(cmd, opts = {}) {
   const note = opts.instructionNotice;
   if (!deny && note && !note.hit) note.hit = instructionWriteInPatch(cmd, opts);
   return deny;
+}
+
+/* A path the command does not spell out ({}, $f) with .. after it: read again with that path at each depth (lib/hooks/level-readings.js). */
+function levelDenial(cmd, opts) {
+  if (typeof cmd !== 'string' || !/[$`{%]|xargs|~[\w+-]/.test(cmd) || cmd.length > SHELL_SCAN_CAP) return null;
+  const until = Date.now() + CHECK_BUDGET_MS / 2;
+  let text = stripHeredocs(cmd, { until, disk: CHECK_BUDGET_DISK });
+  if (/\$['"]/.test(text)) text = decodeAnsiC(text);
+  if (text.includes('\\\n') || text.includes('\\\r\n')) text = text.replace(/\\\r?\n/g, '');
+  text = text.replace(/\$\( {0,9}\)|``/g, '');
+  const env = opts.env || process.env;
+  const home = opts.home || os.homedir();
+  const renamed = plainFolders(text, home);
+  // A=$PWD after a cd is the folder of that moment, which zn does not know where $A is used.
+  const assigned = renamed === text ? text : text.replace(/\$(?:PWD\b|\{PWD\})|=~\+/g, (m) => (m[0] === '=' ? '=$(pwd)' : '$(pwd)'));
+  const again = renamed === text ? [] : [renamed];
+  text = renamed;
+  const set = /[A-Za-z0-9_]=/.test(text) ? shellAssignments(assigned, opts).env || {} : {};
+  // UP=../..; cat $f/$UP/x: the .. of a variable the command sets are written out.
+  if (/=[^\s;|&]*\.\./.test(text)) {
+    text = text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (as, a, b) => (String(set[a || b] || '').includes('..') ? set[a || b] : as));
+  }
+  // A variable has a known value when the command sets it once to plain text, or leaves the one it has: every other mention of it could be a loop
+  // or a read, which fill it with something zn does not know.
+  const values = new Map();
+  const stateOf = (name) => {
+    if (!values.has(name)) {
+      if (values.size >= 100) return 'filled';
+      const named = text.match(new RegExp('(?<![\\w${.-])' + name + '(?![\\w-])|\\$\\{' + name + ':?=|-v' + name + '(?![\\w-])', 'g'));
+      const plain = named && named.length === 1 && Object.hasOwn(set, name) && !/[$`]/.test(String(set[name]));
+      values.set(name, named ? (plain ? 'known' : 'filled') : env[name] ? 'known' : 'unset');
+    }
+    return values.get(name);
+  };
+  const known = (name) => stateOf(name) === 'known';
+  const filled = (name) => !/^\d/.test(name) && stateOf(name) === 'filled';
+  const readings = levelReadings(text, { home, cwd: path.resolve(opts.cwd || process.cwd()), known, filled });
+  if (!readings) return TOO_MANY_MESSAGE;
+  for (const reading of [...again, ...readings]) {
+    if (Date.now() > until) return TOO_SLOW_MESSAGE;
+    const deny = bashDenialOf(reading, { ...opts, budget: undefined, instructionNotice: undefined });
+    if (deny) return deny;
+  }
+  return null;
 }
 
 /* find ROOT ... -delete / -exec ...: a find that deletes, started at the home folder or above it, whose expression names
@@ -990,6 +1057,343 @@ function findDeleteDenial(words, opts) {
         return 'zn: this find deletes files under ' + r + ', which holds zn\'s vault (~/.zn) or an agent\'s plugins, and the ' +
           'names it matches include them, so it was blocked: an agent may not change how zn and its hooks run. Ask the user to make this change.';
       }
+    }
+  }
+  return null;
+}
+
+/* find START ... with -delete, -exec or its names sent to another command (| xargs rm, a loop, rm $(find ...)), when the files it
+   can match include zn's own: the vault, the settings or the audit log. lib/hooks/find-reach.js works out what it matches. */
+const PRINTS_HOME_RE = /(?:^|[\s"'])~\/?(?=$|[\s"';&|])|\bHOME\b|^\s*cd\s*(?:$|[;&])/;
+const PATH_PRINTER_RE = /^\s*(dirname|realpath|readlink)(?=\s)[^;&|]*?\s~\//;
+/* The folder a substitution prints, when zn can tell: the home folder, or $(dirname ~/x), $(realpath ~/x). Null when it cannot.
+   A form of those three that is not one plain path under ~/ counts as the home folder. */
+function printedFolder(cmd) {
+  if (PRINTS_HOME_RE.test(cmd)) return '~';
+  const m = PATH_PRINTER_RE.exec(cmd);
+  if (!m) return null;
+  const one = /^\s*\w+\s+(?:-\w+\s+)?(?:--\s+)?~\/([^\s"'$`*?[\]{}\\<>]*)\s*$/.exec(cmd);
+  if (!one) return '~';
+  const named = one[1].replace(/\/+$/, '');
+  if (m[1] !== 'dirname') return named ? '~/' + named : '~';
+  if (!named) return '~/..';
+  return named.includes('/') ? '~/' + named.replace(/\/+[^/]*$/, '') : '~';
+}
+const LOOP_WORD_RE = /(?:^|[\s;&|(])(?:while|for|until|mapfile|readarray)(?=\s)/;
+/** One word as the shell reads it, without its quotes; null when a quote is left open or it is not one plain word. */
+function unquoted(word) {
+  let out = '';
+  let open = '';
+  for (let i = 0; i < word.length; i++) {
+    const c = word[i];
+    if (c === '\\' && open !== "'") {
+      const next = word[++i];
+      if (next === undefined) return null;
+      if (next === '\n') continue;
+      out += open && !/["\\$`]/.test(next) ? c + next : next;
+    } else if (open) {
+      if (c === open) open = ''; else out += c;
+    } else if (c === '"' || c === "'") open = c;
+    else out += c;
+  }
+  return open || !/^[\w./~+-]*$/.test(out) ? null : out;
+}
+
+/** fi"nd", 'f'in"d" and /usr/bin/f\ind are the word find to the shell: such a word is written plainly. */
+function plainFindWord(text) {
+  if (!/["'\\]/.test(text)) return text;
+  let out = '';
+  let done = 0;
+  for (const m of text.matchAll(/f["'\\\n]*i["'\\\n]*n["'\\\n]*d(?![\w.-])|b["'\\\n]*f["'\\\n]*s(?![\w.-])/gi)) {
+    const stop = m.index + m[0].length;
+    let to = stop;
+    while (to < text.length && to - stop < 8 && /["']/.test(text[to])) to++;
+    let quoted = m.index;
+    while (quoted > done && m.index - quoted < 8 && /["'\\]/.test(text[quoted - 1])) quoted--;
+    let word = m.index;
+    while (word > done && m.index - word < 200 && !/[\s;&|()`<>]/.test(text[word - 1])) word--;
+    // The whole word first; then less of it: in sh -c "f''ind ~" the first quote belongs to the text around it.
+    for (const [a, b] of [[word, to], [quoted, to], [word, stop], [quoted, stop], [m.index, stop]]) {
+      const piece = text.slice(a, b);
+      if (a < done || !/["'\\]/.test(piece)) continue;
+      const plain = unquoted(piece);
+      if (plain === null || !FIND_PROGRAM_RE.test(plain.split('/').pop())) continue;
+      out += text.slice(done, a) + plain;
+      done = b;
+      break;
+    }
+  }
+  return out + text.slice(done);
+}
+
+function findZnFilesDenial(words, text, opts) {
+  // $'/home/x' is a plain word to the shell.
+  const spelled = plainFindWord(/\$['"]/.test(text) ? decodeAnsiC(text) : text);
+  if (!/find|bfs/i.test(spelled)) return null;
+  if (spelled !== text) { text = spelled; words = allWords(text, false); }
+  const ctx = opts.ctx || contextOf(opts);
+  const home = opts.home || os.homedir();
+  const env = opts.env || process.env;
+  const cwd = path.resolve(opts.cwd || process.cwd());
+  const clean = (d) => slash(path.resolve(d)).replace(/(.)\/$/, '$1');
+  // Where a path leads when links are followed.
+  const realDirs = new Map();
+  const realOf = (dir) => {
+    let real = realDirs.get(dir);
+    if (real === undefined) {
+      real = dir;
+      try { real = fs.realpathSync.native(dir); } catch (_) { /* not there: taken as written */ }
+      realDirs.set(dir, real);
+    }
+    return real;
+  };
+  // zn's folder as written and where it really is: the home folder, or ~/.zn itself, may be a link.
+  const folders = [...new Set([path.join(home, '.zn'), path.join(realOf(home), '.zn'), ...(ctx.znHome ? [ctx.znHome] : [])].flatMap((f) => [clean(f), clean(realOf(f))]))];
+  const bases = opts.findBases || opts.cdBases || { dirs: [], unknown: false };
+  // Variables set from a command that prints a folder zn can tell: X=$(echo ~), X=$(dirname ~/x).
+  let homeVarsSet = null;
+  const homeVars = () => {
+    if (!homeVarsSet) {
+      homeVarsSet = new Map();
+      for (const m of text.slice(0, 100000).matchAll(ASSIGN_WORD_RE)) {
+        const v = /^"?(?:\$\(([^()]*)\)|`([^`]*)`)"?$/.exec(m[2]);
+        const printed = v && printedFolder(v[1] || v[2] || '');
+        // Set twice: the one nearest to the home folder counts.
+        if (printed && (!homeVarsSet.has(m[1]) || printed.length < homeVarsSet.get(m[1]).length)) homeVarsSet.set(m[1], printed);
+      }
+    }
+    return homeVarsSet;
+  };
+  // The values of a loop variable over paths written out: for d in ~ /srv; do find "$d" ...
+  let loopVars = null;
+  const loopValues = (name) => {
+    if (!loopVars) {
+      loopVars = new Map();
+      for (const m of text.slice(0, 100000).matchAll(/(?:^|[\s;&|({])for\s+([A-Za-z_]\w{0,63})\s+in\s([^;\n]{0,2000})/g)) {
+        loopVars.set(m[1], [...(loopVars.get(m[1]) || []), ...m[2].split(/\s+/).map((w) => w.replace(/["']/g, '')).filter((w) => w && !/[*?[`(]/.test(w))].slice(0, 64));
+      }
+    }
+    return loopVars.get(name);
+  };
+  // cd /proc/self/cwd/..: read before the .. is taken away, because the link leads elsewhere.
+  const linked = /\/proc\//.test(text);
+  let linkDirs = null;
+  const linkedFolders = () => {
+    if (!linkDirs) {
+      linkDirs = [];
+      for (const m of text.slice(0, 100000).matchAll(/(?:^|[\s;&|({])(?:cd|pushd)\s+(?:-\S+\s+)?["']?(\/proc\/[^\s;&|(){}"']+)/g)) { const p = behindLinks(m[1]); if (p) linkDirs.push(p); if (linkDirs.length > 64) break; }
+    }
+    return linkDirs;
+  };
+  // The folder that sudo -D or env -C enters before the find.
+  let entered = null;
+  const place = (word, work) => {
+    const v = /^\$\{?([A-Za-z_]\w*)\}?(?=$|[\\/])/.exec(word);
+    const values = v && loopValues(v[1]);
+    if (!values || !values.length) {
+      // ~name: this home folder, as the recursive delete rule reads it, and also the one beside it (~root/../home/me).
+      const user = /^~([A-Za-z_][\w.-]*)(?=[\\/])/.exec(word);
+      if (!user) return placeOne(word, work);
+      const rest = word.slice(user[0].length);
+      const at = ['~', slash(path.join(path.dirname(home), user[1])), ...(user[1] === 'root' ? ['/root'] : [])].map((x) => placeOne(x + rest, work)).filter(Boolean);
+      return at.length ? { typed: at[0].typed, dirs: [...new Set(at.flatMap((x) => x.dirs))] } : null;
+    }
+    const at = values.map((x) => placeOne(x + word.slice(v[0].length), work)).filter(Boolean);
+    return at.length ? { typed: at[0].typed, dirs: [...new Set(at.flatMap((x) => x.dirs))] } : null;
+  };
+  // The links of a process, also one behind another: its root folder and its working folder. Null for the working folder of another process.
+  const PROC_LINK_RE = /^\/proc\/(self|thread-self|\d+|\$\$|\$\{?(?:PPID|BASHPID|\$)\}?)(?:\/task\/\d+)?\/(root|cwd)(?=\/|$)/;
+  const behindLinks = (p) => {
+    for (let n = 0; n < 40; n++) {
+      const m = PROC_LINK_RE.exec(p);
+      if (!m) return p;
+      if (m[2] === 'cwd' && (/^\d/.test(m[1]) || /PPID/.test(m[1]))) return null;
+      p = m[2] === 'root' ? (p.slice(m[0].length) || '/') : (p.slice(m[0].length) ? cwd + p.slice(m[0].length) : cwd);
+      p = p.replace(/^\/{2,}/, '/');
+    }
+    return null;
+  };
+  const linkLists = new Map();
+  const linksIn = (dir) => {
+    if (!linkLists.has(dir)) {
+      let names = [];
+      try { names = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 5000).filter((e) => e.isSymbolicLink()).map((e) => e.name); } catch (_) { /* not there */ }
+      linkLists.set(dir, names);
+    }
+    return linkLists.get(dir);
+  };
+  const placeOne = (word, work) => {
+    let from = word;
+    // The working folder by its variable, and a value printed by a command that prints the home folder.
+    from = from.replace(/^(?:\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`)(?=$|[\\/])/, '.');
+    from = from.replace(/^\$\{?([A-Za-z_]\w*)\}?(?=$|[\\/])/, (m, v) => homeVars().get(v) || m);
+    from = from.replace(/^(?:\$\(([^()]*)\)|`([^`]*)`)(?=$|[\\/])/, (m, a, b) => printedFolder(a || b || '') || m);
+    // ~name is a home folder: the recursive delete rule reads it the same way.
+    from = from.replace(/^~[A-Za-z_][\w.-]*(?=$|[\\/])/, '~');
+    let typed = slash(expandEnv(expandHome(from, home), env).text);
+    typed = behindLinks(typed);
+    if (typed === null) return null;
+    if (/[$`]/.test(typed) || /^~/.test(typed) || (opts.unknownVars && opts.unknownVars.size && /\$/.test(from))) return null;
+    const relative = !path.isAbsolute(typed) && !/^[A-Za-z]:/.test(typed);
+    if (relative && bases.unknown) return null;
+    const dirs = (relative ? [cwd, ...bases.dirs.map((b) => behindLinks(slash(b)) || b), ...(entered ? entered.dirs : []), ...(linked ? linkedFolders() : [])] : [cwd]).map((b) => clean(path.resolve(b, typed)));
+    if (!/[*?[{]/.test(typed)) {
+      // Where links lead: up/ with up -> .. is the folder above. A link that find itself would not follow counts too.
+      const real = new Set(dirs);
+      const from = relative ? [cwd, ...bases.dirs] : [cwd];
+      for (const d of dirs) real.add(realOf(d));
+      if (/(?:^|\/)\.\.(?:\/|$)/.test(typed)) for (const b of from) { const d = physicalDotDot(typed, b); if (d) real.add(realOf(d)); }
+      return { typed, dirs: [...real].map((d) => clean(d)) };
+    }
+    // The links a wildcard can name: u[p]/ with up -> .. is the folder above. One folder is listed, for its links only.
+    for (let n = 0; n < dirs.length && n < 64; n++) {
+      const cut = dirs[n].search(/[*?[{]/);
+      if (cut < 0) continue;
+      const from = dirs[n].lastIndexOf('/', cut);
+      const [name, ...rest] = dirs[n].slice(from + 1).split('/');
+      const parent = dirs[n].slice(0, from) || '/';
+      const real = clean(realOf(parent));
+      const under = (d) => { const full = clean([d, ...rest].join('/')); if (!dirs.includes(full)) dirs.push(full); };
+      if (real !== parent && !dirs.includes(clean(real + '/' + [name, ...rest].join('/')))) dirs.push(clean(real + '/' + [name, ...rest].join('/')));
+      for (const link of linksIn(parent)) if (/\{/.test(name) || globMatch(name, link, true, work)) under(clean(realOf(path.join(parent, link))));
+    }
+    // A starting point with a wildcard: each folder above (or at) zn's that it can name.
+    const at = new Set();
+    for (const f of folders) {
+      const steps = f.split('/');
+      for (let n = 1; n <= steps.length; n++) {
+        const dir = steps.slice(0, n).join('/') || '/';
+        if (dirs.some((d) => /\{/.test(d) || (d.split('/').length === dir.split('/').length && globMatch(d, dir, true, work)))) at.add(dir);
+      }
+    }
+    return { typed, dirs: [...at] };
+  };
+  // The simple commands, each with the command a substitution hands its output to (rm $(find ...), rm "$(find ...)").
+  const all = [];
+  const owner = new Map();
+  const split = (ws, from) => {
+    const segments = new Map();
+    for (const w of ws) {
+      if (!segments.has(w.seq)) segments.set(w.seq, []);
+      segments.get(w.seq).push(w.text);
+    }
+    let last = null;
+    for (const seg of segments.values()) {
+      all.push(seg);
+      if (from) owner.set(seg, from);
+      // bash <(find ...): the redirection sign is gone and an empty word is left in its place.
+      else if (last && (/[$<>]$/.test(last[last.length - 1]) || (last[last.length - 1] === '' && /[<>]\(/.test(text)))) owner.set(seg, last);
+      last = seg;
+      for (const x of from ? [] : seg) {
+        const m = /(?:\$\(|`)([\s\S]*)/.exec(x);
+        if (m && /\s/.test(m[1]) && /find|bfs/i.test(m[1])) split(allWords(m[1].replace(/[)`]+$/, ''), false), seg);
+      }
+    }
+  };
+  split(words, null);
+  const shadow = shadowOf(text);
+  // Who can take the names a find prints, worked out once for the whole command.
+  let takers = null;
+  const takersOf = () => {
+    if (takers) return takers;
+    takers = { xargs: -1, shell: -1, loops: [] };
+    const loop = LOOP_WORD_RE.test(text);
+    all.forEach((x, n) => {
+      const at = x.findIndex((y) => /^(?:xargs|parallel)$/i.test(programBase(y)));
+      if (at >= 0 && commandKind(x.slice(at)) === 'change') takers.xargs = n;
+      if (runsItsInput(x)) takers.shell = n;
+      if (loop && takers.loops.length < 2 && x.some((y) => /\$/.test(y)) && commandKind(x) === 'change') takers.loops.push(x);
+    });
+    return takers;
+  };
+  // Where the names each find prints end up, in the order of the text; when the two readings differ, the worst of them counts.
+  let ends = null;
+  let anyEnd = null;
+  const endOf = (nth, total) => {
+    if (!ends) ends = printedGoesTo(text, shadow);
+    if (ends.length === total) return ends[nth];
+    if (anyEnd) return anyEnd;
+    const worst = ['change', 'read'].find((e) => ends.some((x) => x.effect === e)) || null;
+    let blind;
+    return anyEnd = { effect: worst, words: null, here: ends.some((x) => x.here), nested: ends.flatMap((x) => x.nested), unread: (known) => (blind === undefined ? (blind = ends.map((x) => x.unread(known)).sort().find(Boolean) || null) : blind) };
+  };
+  const isFind = (seg) => seg.findIndex((x) => FIND_PROGRAM_RE.test(x.replace(/^(?:[<>$]?\(|`)+/, '').split(/[\\/]/).pop()));
+  const total = all.filter((seg) => isFind(seg) >= 0).length;
+  let nth = -1;
+  const work = opts.budget ? (opts.budget.find = opts.budget.find || newWork()) : newWork();
+  for (let n = 0; n < all.length; n++) {
+    const seg = all[n];
+    const at = isFind(seg);
+    if (at < 0) continue;
+    nth++;
+    const inside = /^(?:[<>$]?\(|`)/.test(seg[at]);
+    const expr = seg.slice(at + 1);
+    // The bracket or backtick that closes $(find ...) stays on its last word.
+    if (inside && expr.length) expr[expr.length - 1] = expr[expr.length - 1].replace(/[)`]+$/, '');
+    if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
+    // find $(echo ~) -delete: the shell words stop at the substitution, so the command is read whole.
+    const whole = /[$`]/.test(text) && expr.some((x) => /^[$`]/.test(x)) ? endOf(nth, total) : null;
+    if (whole && !whole.words) whole.words = expr.filter(Boolean);
+    entered = null;
+    for (let k = 0; k < at; k++) {
+      const m = /^(?:-[DC]|--chdir)(?:=?(.*))$/.exec(seg[k]);
+      if (m && seg.slice(0, k).some((x) => /^(?:sudo|env|doas)$/.test(programBase(x)))) entered = place(m[1] || seg[k + 1] || '', work) || entered;
+    }
+    let blind = null;
+    let how = null;
+    const known = (root) => place(root, work) !== null;
+    const finds = [{ words: (whole && whole.words) || expr.filter(Boolean), unread: () => endOf(nth, total).unread(known), here: () => endOf(nth, total).here }];
+    // find ... -exec find ...: each find it runs is judged on its own.
+    if (expr.some((x) => /^-(?:exec|ok)dir$/.test(x)) || (expr.some((x) => /^-(?:exec|ok)$/.test(x)) && expr.some((x) => FIND_PROGRAM_RE.test(x.split(/[\\/]/).pop())))) {
+      for (const x of endOf(nth, total).nested) {
+        if (x.runs !== undefined) {
+          // find ~/app -execdir rm -r .zn: read as the same command run in the folder above ~/app, and in the folders below when it goes up with ..
+          const dirsOf = (f) => (place(f, work) || { dirs: [] }).dirs;
+          const ups = upsOf(x.runs);
+          const below = ups ? [...new Set(x.folders.map((f) => holder(f).folder))].flatMap(dirsOf).flatMap((d) => foldersDown(d, ups)) : [];
+          const dirs = [...new Set([...x.folders.flatMap(dirsOf), ...below])].filter((d) => d !== clean(cwd));
+          if (dirs.length > 64 || (opts.execdirDepth || 0) > 2) { how = 'delete or change'; blind = 'text'; break; }
+          for (const dir of dirs) {
+            if (overBudget(opts.budget, 5)) return TOO_SLOW_MESSAGE;
+            const deny = bashDenialText(x.runs, { home: opts.home, env: opts.env, cwd: dir, execdirDepth: (opts.execdirDepth || 0) + 1 });
+            if (deny) return deny;
+          }
+          continue;
+        }
+        if (x.lost) { how = 'delete or change'; blind = 'text'; break; }
+        finds.push({ words: x.words, standIn: x.standIn, unread: () => x.unread(known), here: () => x.here });
+      }
+    }
+    for (const find of finds) {
+      if (how) break;
+      let read;
+      const hit = reachOf(find.words, { place, folders, standIn: find.standIn, key: (f) => keyOf(f), work, shadow, unread: () => (read === undefined ? (blind = read = find.unread()) : read), here: find.here });
+      if (!hit) continue;
+      if (hit.slow) return TOO_SLOW_MESSAGE;
+      how = hit.change ? 'delete or change' : (hit.read ? 'read' : null);
+      if (!how && hit.print) {
+        const by = takersOf();
+        // Through a pipe, or for a named file from a list too: xargs rm < <(find ...).
+        const piped = by.xargs >= 0 && (hit.printNamed || (text.includes('|') && by.xargs > n));
+        // What it prints is run: find ... -printf 'rm %p' | sh, eval "$(find ...)".
+        const run = hit.printNamed && ((text.includes('|') && by.shell > n) || runsItsInput(inside ? seg.slice(0, at) : owner.get(seg) || []));
+        let taker = inside ? seg.slice(0, at) : owner.get(seg);
+        // xargs -a <(find ...) rm: the command comes after the list.
+        if (taker && !inside && taker.some((y) => /^(?:xargs|parallel)$/i.test(programBase(y)))) taker = [...taker, ...(all[n + 1] || [])].filter(Boolean);
+        const substituted = hit.printNamed && taker && commandKind(taker) === 'change';
+        const looped = hit.printNamed && by.loops.some((x) => x !== seg);
+        if (piped || run || substituted || looped) how = 'delete or change';
+        if (!how) {
+          const end = endOf(nth, total).effect;
+          if (end === 'change') how = 'delete or change';
+          else if ((end && hit.printKey) || (end === 'folder' && hit.printKeyFolder) || (end === 'inside' && hit.printFolder)) how = 'read';
+        }
+      }
+    }
+    if (how) {
+      return 'zn: this find can ' + how + ' files in zn\'s own folder (~/.zn: the vault, the settings and the audit log), so it was blocked. ' +
+        'Start it in the project folder, name the files it should match, or leave that folder out with -not -path "*/.zn/*" before the action. If those files must change, ask the user to do it.' +
+        (blind ? ' zn could not read every word of this find: write its tests and its action out, without variables, brace lists or backslashes.' : '');
     }
   }
   return null;
@@ -1300,6 +1704,19 @@ function bashDenialText(cmd, opts = {}) {
       const deny = bashDenialOf(code, { ...opts, depth: depth + 1 });
       if (deny) return deny;
     }
+    // env -C .. sh -c 'rm -r .zn': the code runs in the folder that env -C enters.
+    if (readings.some((r) => { const at = ofEnvOrGit(r); return r.some((x, k) => at[k] && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))); })) {
+      const here = path.resolve(opts.cwd || process.cwd());
+      const dirs = cdBasesOf(readings, opts).dirs.filter((d) => path.resolve(d) !== here);
+      if (dirs.length > 20) return TOO_MANY_MESSAGE;
+      for (const cwd of dirs) {
+        for (const code of codes) {
+          if (overBudget(opts.budget, 5)) return TOO_SLOW_MESSAGE;
+          const deny = bashDenialOf(code, { ...opts, ctx: undefined, cdBases: undefined, findBases: undefined, cwd, depth: depth + 1 });
+          if (deny) return deny;
+        }
+      }
+    }
   }
   // Inside $( ) or backticks the text is not split into simple commands, so
   // every word of it is checked on its own, as if it were a word of the command.
@@ -1357,6 +1774,12 @@ function bashDenialText(cmd, opts = {}) {
   // Where a relative .env path may be read from once the command has changed directory (cd app && cat .env).
   // Each reading is followed on its own, so a cd counts once.
   opts.cdBases = cdBasesOf(readings, opts);
+  {
+    // The folder of an env -C that -exec or xargs runs is not where the find starts.
+    opts.findBases = /(?:env|git)/i.test(text) && /(?:-exec|-ok|xargs)/i.test(text) ? cdBasesOf(readings, opts, true) : null;
+    const findDeny = findZnFilesDenial(readings[0], text, opts);
+    if (findDeny) return findDeny;
+  }
   opts.elsewhere = new Map();
   // A dotenv runner with no file option loads a file it does not name: judged as a read of that file (a missing file, or one with no
   // plain secret, is allowed), also in the folder a cd in the command leads to.
@@ -2701,7 +3124,7 @@ function bareHead(h) {
 /* The directories a relative path in the command may be read from: the working directory and every place a cd in it
    may lead to (a cd that fails leaves the command where it was, so earlier places stay). `unknown` is set when a cd goes
    somewhere zn cannot follow (cd -, cd $DIR, cd $(...)); `moved` when the command has any cd at all. */
-function cdBasesOf(readings, opts) {
+function cdBasesOf(readings, opts, own = false) {
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
   const cwd = path.resolve(opts.cwd || process.cwd());
@@ -2714,6 +3137,7 @@ function cdBasesOf(readings, opts) {
     let bases = [cwd];
     // The places before the last cd: cd - and popd lead back there (every place visited stays in `all`).
     let before = null;
+    const elsewhere = ofEnvOrGit(words, own);
     for (let k = 0; k < words.length && !unknown; k++) {
       // Found by its text, not by the command's head, so { cd x; ... } and if cd x; then ... count too.
       // env -C DIR, env --chdir=DIR and git -C DIR run the rest of the command in DIR, like a cd.
@@ -2730,7 +3154,7 @@ function cdBasesOf(readings, opts) {
       }
       if (!CD_CMDS.has(word)) {
         const opt = words[k].text;
-        if (!/^(?:env|git)$/i.test(bareHead(words[k].head)) || !/^(?:-C|--chdir(?:=.*)?)$/.test(opt)) continue;
+        if (!elsewhere[k] || !/^(?:-C|--chdir(?:=.*)?)$/.test(opt)) continue;
         if (opt.startsWith('--chdir=')) chdir = opt.slice(8);
         else if (words[k + 1] && words[k + 1].seq === words[k].seq) chdir = words[k + 1].text;
         if (chdir === null || chdir === '') continue;

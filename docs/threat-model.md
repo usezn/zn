@@ -589,6 +589,26 @@ An optional setting lets zn-gate answer "yes" to a small set of Bash commands th
   `node_modules` folder, and trusts nothing it cannot resolve. The comparison is by path text after the links are followed, so a program
   reached through an 8.3 short name of the project folder is not recognised as inside it. A user install (`zn hooks install <agent>` without `--project`) names its
   Node.js and runner by full path and is not affected.
+- **Which files a `find` command can reach.** The agent hooks work out whether a `find` can match zn's own files in `~/.zn`,
+  and refuse one that would delete or change them, or read the vault's key files by name. To do that, zn looks at the disk to
+  see where the links in the starting folder lead, and lists one folder when the start has a wildcard, so a network folder
+  that does not answer can delay the hook. The check reads the text of a command before it runs, so it cannot decide every
+  case. These are decided by the other rules only:
+  - a `find` whose starting folder zn cannot work out from the text, such as an unknown variable, or a folder entered with
+    `cd -` or through a wildcard that names a link, unless the command names zn's files;
+  - a list of files that is saved to a file and used by a later command or by a script;
+  - reading: it is refused only when the command plainly names the vault's key files, so a `find` that prints other files of
+    zn, or every file it matches, is allowed, like a recursive `grep`;
+  - a `find` told to follow links, when a link below its starting folder leads to `~/.zn`;
+  - a path to zn's files written in a form that the hooks do not recognise in other commands either;
+  - a path to zn's files that the text only shows in parts, which a function or another program such as `sed` puts together;
+  - a path that does not spell out the name `.zn` after a part zn cannot work out, such as a wildcard after a variable;
+  - a program other than `sudo`, `env` and `doas` that changes the working folder before it runs `find`;
+  - a program that changes the working folder before it runs a shell or another command, other than `env -C` written plainly;
+  - a variable without quotes given as the value of a `find` option, which could hold more options;
+  - a command that hides the word `find`, `cd` or the name of the shell, for example behind an alias, a variable or a pattern in a path, or that reaches a
+    shell as text: through a here-string, through `echo`, or with its folder in the parameters of `sh -c`;
+  - other tools that search or synchronise folders, such as `fd`, `locate` or `rsync --delete`.
 - **Auto-allow refuses when the agent's settings set startup variables.** The experimental auto-allow of read-only `Bash` commands runs a program by its full system path, but a variable such as `LD_PRELOAD`, `BASH_ENV` or `NODE_OPTIONS` in the `env` of the account's or the project's Claude Code settings would still change how that program starts. When any of those settings files (the account's, and `.claude/settings.json` and `.claude/settings.local.json` in the session folder or above it) names such a variable, or cannot be read or parsed, zn gives no answer and Claude Code asks as it always does. The values are not judged.
 - **A preloaded library cannot be undone by the hook (accepted limit).** `LD_PRELOAD`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES` and the
   other loader variables listed in `lib/loader-env.js` make the dynamic loader load a library into the shell that runs a hook
