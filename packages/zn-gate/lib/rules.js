@@ -10,7 +10,7 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-22.6
+ * RULES_VERSION: 2026-12-22.7
  */
 
 const RULES_VERSION = '2026-12-22.7';
