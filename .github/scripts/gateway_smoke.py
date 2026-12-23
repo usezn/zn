@@ -16,6 +16,7 @@ Only fake values are used (reserved names, obviously fake keys). Standard librar
 and the exit code is 1 when any check failed.
 """
 import base64
+import ctypes
 import json
 import os
 import queue
@@ -150,6 +151,11 @@ class Gateway:
         if IS_WIN:
             # Own console, so that a Ctrl+C can be sent to this process only.
             flags = subprocess.CREATE_NEW_CONSOLE
+            # "Ignore Ctrl+C" is a process attribute that children inherit, and a CI runner or shell can start this
+            # script with it set. The gateway would then never be told about the Ctrl+C sent below. A person's
+            # terminal starts programs with Ctrl+C enabled, so enable it here before the gateway is started.
+            if not ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False):
+                raise ctypes.WinError()
         self.err = open(self.errpath, "wb")
         self.p = subprocess.Popen([ZN, "start", "--port", str(self.port), "--db-path", self.db], cwd=self.home,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=env,
