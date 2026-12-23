@@ -41,7 +41,7 @@ test('the patterns of credential and agent files are tried on every path that th
     const c = policy.classifyPath(p, opts);
     assert.ok(c && c.kind === 'agent_config', p + ' ' + JSON.stringify(c));
   }
-  for (const p of ['/srv/app/src/index.js', '/srv/app/docs/gnu.md', 'README.md']) assert.equal(policy.classifyPath(p, opts), null, p);
+  for (const p of ['/srv/app/src/index.js', '/srv/app/notes/gnu.md', 'README.md']) assert.equal(policy.classifyPath(p, opts), null, p);
 });
 
 test("the commands that manage zn are refused in every spelling of its name", () => {
