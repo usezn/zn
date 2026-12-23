@@ -53,6 +53,53 @@ test('a cd, a .env path and a moved zn folder ask once for each path too', () =>
   }
 });
 
+test('nothing is asked below a folder that is not there', { skip: process.platform === 'win32' }, () => {
+  const gone = path.join(HOME, 'never-there');
+  const below = ['a', 'a/b', 'a/b/.git'].map((r) => path.join(gone, r));
+  const all = () => { for (const p of below) { assert.strictEqual(files.exists(p), false); assert.strictEqual(files.realOf(p, fs.realpathSync), null); assert.strictEqual(files.realOf(p, fs.realpathSync.native), null); } };
+  assert.strictEqual([...lookupsOf(() => files.withLookups(() => { files.exists(gone); all(); })).keys()].length, 1);
+  assert.strictEqual([...lookupsOf(() => files.withLookups(() => { files.realOf(gone, fs.realpathSync.native); all(); })).keys()].length, 1);
+  assert.strictEqual([...lookupsOf(() => { files.exists(gone); all(); }).values()].reduce((a, b) => a + b, 0), 10, 'outside a check every question is asked');
+});
+
+test('what is missing below a link is missing below the folder it leads to, and what is there is still asked', { skip: process.platform === 'win32' }, (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-lookups-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, 'data', 'there'), { recursive: true });
+  fs.symlinkSync(path.join(home, 'data'), path.join(home, 'link'));
+  const by = (d, ...r) => path.join(home, d, ...r);
+  const asked = lookupsOf(() => files.withLookups(() => {
+    assert.strictEqual(files.realOf(by('link'), fs.realpathSync), by('data'));
+    assert.strictEqual(files.exists(by('link', 'gone')), false);
+    assert.strictEqual(files.exists(by('data', 'gone')), false);
+    assert.strictEqual(files.realOf(by('data', 'gone', 'a'), fs.realpathSync.native), null);
+    assert.strictEqual(files.exists(by('data', 'there')), true);
+    assert.strictEqual(files.exists(by('data-2')), false);
+  }));
+  assert.deepStrictEqual([...asked.keys()], ['realpath ' + by('link'), 'exists ' + by('link', 'gone'), 'exists ' + by('data', 'there'), 'exists ' + by('data-2')]);
+});
+
+test('a folder that is there, a name that only starts the same, a .. and an error that is not "not there" are still asked', (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-lookups-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, 'app-2'));
+  fs.writeFileSync(path.join(home, 'app-2', 'f'), 'x');
+  files.withLookups(() => {
+    assert.strictEqual(files.exists(path.join(home, 'app')), false);
+    assert.strictEqual(files.exists(path.join(home, 'app-2', 'f')), true, 'app is missing, app-2 is not');
+    assert.strictEqual(files.realOf(path.join(home, 'app-2', 'f'), fs.realpathSync), path.join(home, 'app-2', 'f'));
+    assert.strictEqual(files.exists(home + path.sep + 'app' + path.sep + '..' + path.sep + 'app-2'), fs.existsSync(home + path.sep + 'app' + path.sep + '..' + path.sep + 'app-2'));
+  });
+  const saved = fs.realpathSync;
+  fs.realpathSync = Object.assign(() => { throw Object.assign(new Error('no'), { code: 'EACCES' }); }, { native: saved.native });
+  try {
+    files.withLookups(() => {
+      assert.strictEqual(files.realOf(path.join(home, 'app-2'), fs.realpathSync), null);
+      assert.strictEqual(files.exists(path.join(home, 'app-2', 'f')), true, 'an error does not say that the folder is missing');
+    });
+  } finally { fs.realpathSync = saved; }
+});
+
 test('the next command asks the disk again: a link made in between is followed', (t) => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-lookups-')));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

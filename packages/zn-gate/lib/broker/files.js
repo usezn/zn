@@ -70,21 +70,68 @@ let lookups = null;
  */
 function withLookups(check) {
   if (lookups) return check();
-  lookups = { exists: new Map(), real: new Map() };
+  lookups = { exists: new Map(), real: new Map(), missing: new Set(), led: [] };
   try { return check(); } finally { lookups = null; }
+}
+
+const isWhole = (p) => path.isAbsolute(p) && path.normalize(p) === p;
+
+/** Whether p, or a folder above it, was found missing. */
+function missingAt(p) {
+  for (let cur = p; ;) {
+    if (lookups.missing.has(cur)) return true;
+    const up = path.dirname(cur);
+    if (up === cur) return false;
+    cur = up;
+  }
+}
+
+/**
+ * Whether this check already found that p, or a folder above it, is not there: then nothing below it is, and the disk is not
+ * asked. Also by the other name of a folder: on macOS /home leads to /System/Volumes/Data/home, and what is missing below the first is
+ * missing below the second. Only for a whole path without "..", and not on Windows, where a folder that cannot be read may
+ * still lead to one that can.
+ */
+function knownMissing(p) {
+  if (!lookups.missing.size || !isWhole(p)) return false;
+  return missingAt(p) || lookups.led.some(([dir, real]) => p.startsWith(real + path.sep) && missingAt(dir + p.slice(real.length)));
+}
+
+function noteMissing(p) {
+  if (process.platform !== 'win32') lookups.missing.add(p);
+}
+
+/** dir really is `real`. Only the first few: a folder can hold thousands of links, and each is one more to compare. */
+function noteLed(dir, real) {
+  if (dir !== real && lookups.led.length < 32 && isWhole(dir) && !dir.endsWith(path.sep)) lookups.led.push([dir, real]);
 }
 
 /** fs.existsSync, asked once per path during a check. */
 function exists(p) {
   if (!lookups) return fs.existsSync(p);
   let found = lookups.exists.get(p);
-  if (found === undefined) lookups.exists.set(p, found = fs.existsSync(p));
+  if (found === undefined) {
+    found = !knownMissing(p) && fs.existsSync(p);
+    lookups.exists.set(p, found);
+    if (!found) noteMissing(p);
+  }
   return found;
 }
 
 /** `realpath(p)`, or null when it fails, asked once per path and resolver during a check. */
 function realOf(p, realpath) {
-  const ask = () => { try { return realpath(p); } catch (_) { return null; } };
+  const ofDisk = realpath === fs.realpathSync || realpath === fs.realpathSync.native; // not one passed in by a test
+  const ask = () => {
+    if (lookups && ofDisk && knownMissing(p)) return null;
+    try {
+      const real = realpath(p);
+      if (lookups && ofDisk) noteLed(p, real);
+      return real;
+    } catch (e) {
+      if (lookups && ofDisk && e && e.code === 'ENOENT') noteMissing(p);
+      return null;
+    }
+  };
   if (!lookups) return ask();
   let known = lookups.real.get(realpath);
   if (!known) lookups.real.set(realpath, known = new Map());
