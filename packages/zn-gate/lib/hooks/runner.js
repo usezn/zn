@@ -46,7 +46,9 @@ if (require.main === module) require('../compile-cache').enable();
 const fs = require('fs');
 const { readRegularText, writeFileAtomic } = require('../safe-write');
 const path = require('path');
-const policy = require('./policy');
+const { setTimeLimit, clearTimeLimit, timed, timedModule } = require('./time-limit');
+// Every check of the rules stops at the deadline of the hook, also while it is computing.
+const policy = timedModule(require('./policy'));
 const markers = require('../broker/markers');
 const { gitStatusOf } = require('../broker/files');
 const deps = require('../deps');
@@ -2799,6 +2801,7 @@ async function injectTestFault() {
   const f = process.env.ZN_TEST_HOOK_FAULT;
   if (f === 'hang') await new Promise((r) => setTimeout(r, Number(process.env.ZN_TEST_HOOK_HANG_MS) || 60000));
   else if (f === 'throw') throw new Error('test fault');
+  else if (f === 'busy') timed(() => { const end = Date.now() + (Number(process.env.ZN_TEST_HOOK_HANG_MS) || 60000); while (Date.now() < end) { /* computing */ } });
   else if (f === 'reject' || f === 'crash') {
     if (f === 'reject') Promise.reject(new Error('test fault'));
     else setTimeout(() => { throw new Error('test fault'); }, 0);
@@ -2884,7 +2887,7 @@ async function handle(adapter, rawEvent, opts = {}) {
   let decision;
   const d = lazyDeps(opts);
   try {
-    ev = adapter.normalize(rawEvent);
+    ev = timed(() => adapter.normalize(rawEvent));
     // An adapter that could not read part of a call says so in ev.unreadable, and its block carries that text.
     if (ev && typeof ev.unreadable === 'string' && ev.unreadable !== require('../messages').UNREADABLE_FILE_ADDRESS) ev.unreadable += ' ' + formatChangeStep(adapter.id);
     if (ev && ev.event) guardNativeText(ev);
@@ -3538,11 +3541,13 @@ function armSupervisor(agentId, state) {
     process.exit(process.exitCode || 0);
   };
   const timer = setTimeout(fire, ms);
+  setTimeLimit(ms, fire);
   const signals = ['SIGTERM', 'SIGHUP', 'SIGINT'];
   for (const s of signals) process.on(s, fire);
   return () => {
     done = true;
     clearTimeout(timer);
+    clearTimeLimit();
     for (const s of signals) process.removeListener(s, fire);
     if (hadWait === undefined) delete process.env.ZN_HOOK_VAULT_WAIT_MS; else process.env.ZN_HOOK_VAULT_WAIT_MS = hadWait;
   };
