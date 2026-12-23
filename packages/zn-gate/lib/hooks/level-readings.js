@@ -107,13 +107,17 @@ function startsOf(text) {
 }
 
 /**
- * The places of the text that hold a path it does not spell out: [from, to, known] in order, `known` for a plain variable whose value zn knows.
+ * The places of the text that hold a path it does not spell out: [from, to, known, filled] in order, `known` for a plain variable whose value zn
+ * knows and `filled` for one that the command itself gives a value zn does not know (D=$(dirname $PWD), a loop, read).
  * Null when it has more xargs marks than are read.
  */
-function unknownsOf(text, known) {
+function unknownsOf(text, known, filled) {
   const found = [];
   const take = (re, base = 0) => {
-    for (const m of text.slice(base).matchAll(re)) found.push([base + m.index, base + m.index + m[0].length, Boolean(m[1] && known(m[1].replace(/[{}]/g, '')))]);
+    for (const m of text.slice(base).matchAll(re)) {
+      const name = m[1] && m[1].replace(/[{}]/g, '');
+      found.push([base + m.index, base + m.index + m[0].length, Boolean(name && known(name)), Boolean(name && filled(name))]);
+    }
   };
   // {} at the end of -exec ... {} + closes the command: it stays.
   take(/\{\d{0,3}[/.]{0,2}\}(?!\s+\+(?:\s|$|[;&|)]))/g);
@@ -147,7 +151,8 @@ function unknownsOf(text, known) {
 
 /**
  * The command with each path that names .zn after an unknown part read as zn's own folder: ${f%/*}/.zn is ~/.zn for some f. Not when the part
- * is a variable with a known value, or one plain variable alone ($DIR/.zn, which the other checks decide). Null when there is no such path.
+ * is a variable with a known value, or one plain variable alone that the command does not fill ($DIR/.zn, which the other checks decide). Null
+ * when there is no such path.
  */
 function namedReading(text, unknowns, home) {
   let masked = '';
@@ -162,7 +167,7 @@ function namedReading(text, unknowns, home) {
     if (first < 0) return part;
     const own = OWN_RE.exec(part.slice(first));
     const dropped = own ? part.slice(first, first + own.index).split(MARK).length - 1 + (own[0][0] === MARK ? 1 : 0) : 0;
-    const alone = own && dropped === 1 && own.index < 3 && /^\$(?:\w+|\{\w+\})$/.test(text.slice(unknowns[k][0], unknowns[k][1])) && !/\w/.test(part.slice(first, first + own.index));
+    const alone = own && dropped === 1 && !unknowns[k][3] && own.index < 3 && /^\$(?:\w+|\{\w+\})$/.test(text.slice(unknowns[k][0], unknowns[k][1])) && !/\w/.test(part.slice(first, first + own.index));
     if (!own || alone || unknowns.slice(k, k + dropped).every((u) => u[2])) return back(part);
     named = true;
     k += dropped;
@@ -174,11 +179,11 @@ function namedReading(text, unknowns, home) {
 }
 
 /** The command written again with its unknown paths at each depth: a list of texts, empty when it has none, or null when there are too many. */
-function levelReadings(text, { home = '', cwd = '', known = () => false } = {}) {
+function levelReadings(text, { home = '', cwd = '', known = () => false, filled = () => false } = {}) {
   const ups = upsOf(text);
   const named = OWN_NAME_RE.test(text);
   if (!ups && !named) return [];
-  const unknowns = unknownsOf(text, known);
+  const unknowns = unknownsOf(text, known, filled);
   if (!unknowns) return null;
   if (!unknowns.length) return [];
   // A folder whose name has a space or a quote in it stays a variable, so that it is still one word.

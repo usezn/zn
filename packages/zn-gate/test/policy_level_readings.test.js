@@ -54,6 +54,11 @@ test('a path that names .zn after an unknown part is read as the one in the home
     `find $PWD -maxdepth 0 | parallel cat {//}/${KEY}`, `find ~/app -maxdepth 0 -printf '%h\\n' | xargs -I{} cat {}/${KEY}`, `find ~/app -maxdepth 0 -exec sh -c 'rm -r "\${1%/*}/.zn"' sh {} \\;`,
     `U=.; for f in */*; do cat $f/$U$U/$U$U/$U$U/${KEY}; done`, `find . -exec sh -c 'cat $1/\${U:-..}/\${U:-..}/${KEY}' sh {} \\;`, `for f in */*; do cat $f/.$()./.$()./.$()./${KEY}; done`,
     `for f in */*; do A=$f/..; B=$A/..; cat $B/../${KEY}; done`, `v=f; for f in */*; do cat \${!v}/../../../${KEY}; done`, `T=/srv/a; for T in ../*; do rm -r $T/../.zn; done`]) refused(cmd);
+  // One plain variable that the command itself fills with something zn does not know.
+  for (const cmd of [`D=$(dirname $PWD); cat $D/${KEY}`, `D=\${PWD%/*}; cat "$D"/${KEY}; echo $D`, `D=$(cd .. && pwd); ls $D; cat $D/${KEY}`, `A=$OLDPWD; cat $A/${KEY}`,
+    `for f in $(find ~/app -maxdepth 0); do d=$(dirname $f); cat $d/${KEY}; done`, `find ~/app -maxdepth 0 | while read f; do d=\${f%/*}; cat $d/${KEY}; done`, `read D < list; cat $D/${KEY}`,
+    `find ~/app -maxdepth 0 -exec sh -c 'd=\${1%/*}; cat $d/${KEY}' sh {} \\;`, `printf -v D %s ..; cat $D/${KEY}`, `: \${D:=$HOME}; cat $D/${KEY}`]) refused(cmd);
+  for (const cmd of ['cat $DIR/.zn/x', 'cat "${DIR}"/.zn/x', 'cat $1/.zn/x', 'D=/srv/a; cat $D/.zn/x', 'D=$(dirname $f); cat $D/package.json']) allowed(cmd);
   for (const cmd of ['T=/srv/a; rm -rf $T/.zn', 'T=/srv/a; rm -rf "\${T}/x/.zn"', 'rm -rf /srv/$X/.zn', 'cat $X/.zn/notes', 'echo $X/.znode', 'cat $X/.znrc', 'cat $f.zn.txt', 'rm $X/a.zn', 'git log $X -- .zn-ignore']) allowed(cmd);
   allowed('rm -rf $T/.zn', { env: { HOME, T: '/srv/a' } });
   refused(`cat \${X%/*}/${KEY}`, { home: '/home/an example', cwd: '/home/an example/app', env: { HOME: '/home/an example' } });

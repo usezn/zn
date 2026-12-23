@@ -954,16 +954,21 @@ function levelDenial(cmd, opts) {
   if (/=[^\s;|&]*\.\./.test(text)) {
     text = text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (as, a, b) => (String(set[a || b] || '').includes('..') ? set[a || b] : as));
   }
-  // A variable has a known value when the command sets it once, or leaves the one it has: every other mention of it could be a loop or a read.
+  // A variable has a known value when the command sets it once to plain text, or leaves the one it has: every other mention of it could be a loop
+  // or a read, which fill it with something zn does not know.
   const values = new Map();
-  const known = (name) => {
-    if (!values.has(name) && values.size < 100) {
-      const named = text.match(new RegExp('(?<![\\w${.-])' + name + '(?![\\w-])', 'g'));
-      values.set(name, named ? named.length === 1 && Object.hasOwn(set, name) : Boolean(env[name]));
+  const stateOf = (name) => {
+    if (!values.has(name)) {
+      if (values.size >= 100) return 'filled';
+      const named = text.match(new RegExp('(?<![\\w${.-])' + name + '(?![\\w-])|\\$\\{' + name + ':?=', 'g'));
+      const plain = named && named.length === 1 && Object.hasOwn(set, name) && !/[$`]/.test(String(set[name]));
+      values.set(name, named ? (plain ? 'known' : 'filled') : env[name] ? 'known' : 'unset');
     }
-    return values.get(name) === true;
+    return values.get(name);
   };
-  const readings = levelReadings(text, { home: opts.home || os.homedir(), cwd: path.resolve(opts.cwd || process.cwd()), known });
+  const known = (name) => stateOf(name) === 'known';
+  const filled = (name) => !/^\d/.test(name) && stateOf(name) === 'filled';
+  const readings = levelReadings(text, { home: opts.home || os.homedir(), cwd: path.resolve(opts.cwd || process.cwd()), known, filled });
   if (!readings) return TOO_MANY_MESSAGE;
   for (const reading of readings) {
     if (Date.now() > until) return TOO_SLOW_MESSAGE;
