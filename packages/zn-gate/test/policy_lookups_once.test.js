@@ -25,10 +25,11 @@ const LEVELS = [
 /** How many times fn asks the disk about each path. */
 function lookupsOf(fn) {
   const saved = { existsSync: fs.existsSync, realpathSync: fs.realpathSync };
+  const code = path.resolve(__dirname, '..', 'lib') + path.sep; // node resolves the files of the package it loads: not a lookup of the check
   const asked = new Map();
-  const count = (name, f) => function (p, ...rest) { const k = name + ' ' + p; asked.set(k, (asked.get(k) || 0) + 1); return f.call(fs, p, ...rest); };
+  const count = (name, f) => function (p, ...rest) { const k = name + ' ' + p; if (!String(p).startsWith(code)) asked.set(k, (asked.get(k) || 0) + 1); return f.call(fs, p, ...rest); };
   fs.existsSync = count('exists', saved.existsSync);
-  fs.realpathSync = Object.assign(count('realpath', saved.realpathSync), { native: saved.realpathSync.native });
+  fs.realpathSync = Object.assign(count('realpath', saved.realpathSync), { native: count('native', saved.realpathSync.native) });
   try { fn(); } finally { Object.assign(fs, saved); }
   return asked;
 }
@@ -37,10 +38,18 @@ test('a command that is read at every depth asks the disk once for each path', (
   policy.bashDenial('ls', opts);
   for (const cmd of LEVELS) {
     const asked = lookupsOf(() => policy.bashDenial(cmd, opts));
-    const again = [...asked].filter(([k, n]) => n > 1 && k.startsWith('exists '));
+    const again = [...asked].filter(([, n]) => n > 1);
     assert.deepStrictEqual(again, [], cmd);
     const total = [...asked.values()].reduce((a, b) => a + b, 0);
-    assert.ok(total < 200, cmd + ': ' + total + ' lookups');
+    assert.ok(total < 60, cmd + ': ' + total + ' lookups');
+  }
+});
+
+test('a cd, a .env path and a moved zn folder ask once for each path too', () => {
+  const moved = { ...opts, env: { HOME, ZN_HOME: path.resolve('/srv/zn-state') } };
+  for (const cmd of ['cd app/.. && cat ../x/.env && cat ../x/.env.local', 'cd a && cd ../b && cat ../c/.env', 'find . -name x -execdir node ../../run.js {} \\;']) {
+    const again = [...lookupsOf(() => policy.bashDenial(cmd, moved))].filter(([, n]) => n > 1);
+    assert.deepStrictEqual(again, [], cmd);
   }
 });
 

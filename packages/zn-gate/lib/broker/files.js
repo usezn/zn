@@ -157,4 +157,4 @@ function writeFileAtomic(file, data, mode = 0o600) {
   }
 }
 
-module.exports = { exists, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };
+module.exports = { exists, realOf, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };

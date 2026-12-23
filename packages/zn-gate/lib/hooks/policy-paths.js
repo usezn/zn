@@ -12,7 +12,7 @@
 module.exports = (function policyPaths(deps) {
   const {
     fs, os, path, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, OPAQUE_WRITE, PRELOAD_WRITE_NAMES,
-    exists, targetsOf, znCommand, normalizeWin32Spelling,
+    exists, realOf, targetsOf, znCommand, normalizeWin32Spelling,
   } = deps;
 
 /* ------------------------------ paths ------------------------------ */
@@ -548,7 +548,8 @@ function classifyResolved(abs, ctx) {
     const fsRoot = keyOf(slash(path.parse(ctx.znHome).root)).replace(/\/+$/, '');
     const rawZn = slash(path.resolve(ctx.znHome)).replace(/\/+$/, '');
     const rawHomes = [path.resolve(home)];
-    try { rawHomes.push(fs.realpathSync(home)); } catch (_) { /* not there */ }
+    const realHome = realOf(home, fs.realpathSync);
+    if (realHome !== null) rawHomes.push(realHome);
     const sameHome = (x) => x.replace(/\/+$/, '') === zh &&
       (platformCaseInsensitive() || rawHomes.some((r) => slash(r).replace(/\/+$/, '').normalize('NFC') === rawZn.normalize('NFC')));
     const wide = zh === '' || zh === fsRoot || homes.some(sameHome);
@@ -660,9 +661,8 @@ function physicalDotDot(text, cwd) {
   for (const seg of full.slice(rootDir.length).split(/[\\/]+/)) {
     if (!seg || seg === '.') continue;
     if (seg === '..') {
-      let real = cur;
-      try { real = fs.realpathSync(cur); } catch (_) { /* not there: followed as written */ }
-      cur = path.dirname(real);
+      const real = realOf(cur, fs.realpathSync); // null: not there, followed as written
+      cur = path.dirname(real === null ? cur : real);
     } else {
       cur = path.join(cur, seg);
     }

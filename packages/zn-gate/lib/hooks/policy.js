@@ -25,14 +25,14 @@ const { outsideRel } = require('../path-outside');
 const dotenv = require('../broker/dotenv');
 const { hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, PRELOAD_WRITE_NAMES } = require('../loader-env');
 const markers = require('../broker/markers');
-const { exists, targetsOf, withLookups } = require('../broker/files');
+const { exists, realOf, targetsOf, withLookups } = require('../broker/files');
 const { znCommand, cliName } = require('../zn-command');
 
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-22.7';
+const POLICY_RULES_VERSION = '2026-12-22.8';
 
 // The rest of the policy lives in these modules, loaded here in this order (each one uses only the ones above it).
 const {
@@ -50,7 +50,7 @@ const {
   SHELL_PATCH_WRITES_RE, HOME_TOKEN_NAME_RE, thisMachine,
 } = require('./policy-paths')({
   fs, os, path, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, OPAQUE_WRITE, PRELOAD_WRITE_NAMES,
-  exists, targetsOf, znCommand, normalizeWin32Spelling,
+  exists, realOf, targetsOf, znCommand, normalizeWin32Spelling,
 });
 const {
   gpgSecretExportDenial, credentialAfterCd, readDenial, keyFileDenial, writeDenial, mcpPathDenial, writtenByProgram,
@@ -79,7 +79,7 @@ const {
   allWords, adminCommand, shellCodesOf, stripHeredocs, bashDenial, decodeAnsiC, GIT_WRAPPERS, SKIPPED_PROGRAM_RE,
   skipWrapper, gitStart, adminDenial, foldedSpaces,
 } = require('./policy-commands')({
-  fs, os, path, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
+  fs, os, path, exists, realOf, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
   expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf, expandEnv,
   contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings, bothReadings,
   UNRESOLVED_MESSAGE, resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,

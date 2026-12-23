@@ -14,7 +14,7 @@ const findReach = () => require('./find-reach'); // loaded only for a command th
 // In parentheses, so Node.js compiles it with the file and the compile cache keeps it.
 module.exports = (function policyCommands(deps) {
   const {
-    fs, os, path, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
+    fs, os, path, exists, realOf, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
     expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf,
     expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings,
     bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
@@ -1149,19 +1149,10 @@ function findInZnFolders(words, text, spelled, opts) {
   const DRIVE_RE = /^[A-Za-z]:$/;
   const clean = (d) => (DRIVE_RE.test(d) ? d : slash(path.resolve(d)).replace(/(.)\/$/, '$1'));
   const rooted = (d) => (DRIVE_RE.test(d) ? d + '/' : d);
-  // Where a path leads when links are followed.
-  const realDirs = new Map();
-  const realOf = (dir) => {
-    let real = realDirs.get(dir);
-    if (real === undefined) {
-      real = dir;
-      try { real = fs.realpathSync.native(rooted(dir)); } catch (_) { /* not there: taken as written */ }
-      realDirs.set(dir, real);
-    }
-    return real;
-  };
+  // Where a path leads when links are followed. A path that is not there is taken as written.
+  const realDirOf = (dir) => { const real = realOf(rooted(dir), fs.realpathSync.native); return real === null ? dir : real; };
   // zn's folder as written and where it really is: the home folder, or ~/.zn itself, may be a link.
-  const folders = [...new Set([path.join(home, '.zn'), path.join(realOf(home), '.zn'), ...(ctx.znHome ? [ctx.znHome] : [])].flatMap((f) => [clean(f), clean(realOf(f))]))];
+  const folders = [...new Set([path.join(home, '.zn'), path.join(realDirOf(home), '.zn'), ...(ctx.znHome ? [ctx.znHome] : [])].flatMap((f) => [clean(f), clean(realDirOf(f))]))];
   const bases = opts.findBases || opts.cdBases || { dirs: [], unknown: false };
   // Variables set from a command that prints a folder zn can tell: X=$(echo ~), X=$(dirname ~/x).
   let homeVarsSet = null;
@@ -1258,8 +1249,8 @@ function findInZnFolders(words, text, spelled, opts) {
       // Where links lead: up/ with up -> .. is the folder above. A link that find itself would not follow counts too.
       const real = new Set(dirs);
       const from = relative ? [cwd, ...bases.dirs] : [cwd];
-      for (const d of dirs) real.add(realOf(d));
-      if (/(?:^|\/)\.\.(?:\/|$)/.test(typed)) for (const b of from) { const d = physicalDotDot(typed, b); if (d) real.add(realOf(d)); }
+      for (const d of dirs) real.add(realDirOf(d));
+      if (/(?:^|\/)\.\.(?:\/|$)/.test(typed)) for (const b of from) { const d = physicalDotDot(typed, b); if (d) real.add(realDirOf(d)); }
       return { typed, dirs: [...real].map((d) => clean(d)) };
     }
     // The links a wildcard can name: u[p]/ with up -> .. is the folder above. One folder is listed, for its links only.
@@ -1269,10 +1260,10 @@ function findInZnFolders(words, text, spelled, opts) {
       const from = dirs[n].lastIndexOf('/', cut);
       const [name, ...rest] = dirs[n].slice(from + 1).split('/');
       const parent = dirs[n].slice(0, from) || '/';
-      const real = clean(realOf(parent));
+      const real = clean(realDirOf(parent));
       const under = (d) => { const full = clean([d, ...rest].join('/')); if (!dirs.includes(full)) dirs.push(full); };
       if (real !== parent && !dirs.includes(clean(real + '/' + [name, ...rest].join('/')))) dirs.push(clean(real + '/' + [name, ...rest].join('/')));
-      for (const link of linksIn(parent)) if (/\{/.test(name) || globMatch(name, link, true, work)) under(clean(realOf(path.join(rooted(parent), link))));
+      for (const link of linksIn(parent)) if (/\{/.test(name) || globMatch(name, link, true, work)) under(clean(realDirOf(path.join(rooted(parent), link))));
     }
     // A starting point with a wildcard: each folder above (or at) zn's that it can name.
     const at = new Set();
@@ -3212,7 +3203,7 @@ function cdBasesOf(readings, opts, own = false) {
         const pd = physicalDotDot(target, b);
         const real = new Set();
         if (pd) real.add(pd);
-        for (const x of pd ? [lex, pd] : [lex]) { try { real.add(fs.realpathSync(x)); } catch (_) { /* not there */ } }
+        for (const x of pd ? [lex, pd] : [lex]) { const there = realOf(x, fs.realpathSync); if (there !== null) real.add(there); }
         for (const x of real) {
           if (x === lex) continue;
           next.add(x);
@@ -3245,7 +3236,7 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
   const expanded = expandEnv(expandHome(text, home), env).text;
   const placed = resolvedOrDeny(text, opts);
   if (placed.deny) return placed.deny;
-  const missing = !fs.existsSync(placed.abs);
+  const missing = !exists(placed.abs);
   // $DIR/.env with a variable zn does not know, or a path whose start is the output of another command
   // (`cat $(echo app)/.env` leaves the word /.env right after the closing bracket).
   const cmdText = opts.cmdText || '';
