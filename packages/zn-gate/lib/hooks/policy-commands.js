@@ -8,6 +8,7 @@
  * os and path modules included, so a test that loads policy.js with another path module gets it here too).
  */
 
+const { levelReadings, foldersDown, holder, upsOf } = require('./level-readings');
 const { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, printedGoesTo, shadowOf, globMatch, newWork } = require('./find-reach');
 
 module.exports = function policyCommands(deps) {
@@ -928,7 +929,7 @@ function keychainQuery(cmd, env) {
  * an agent memory or instruction file leaves the notice from instructionWriteNotice in `opts.instructionNotice.hit`.
  */
 function bashDenial(cmd, opts = {}) {
-  let found = bashDenialOf(cmd, opts);
+  let found = bashDenialOf(cmd, opts) || levelDenial(cmd, opts);
   // A substitution zn cannot work out is judged last, so a command that is refused for another reason keeps that message.
   if (!found && /\$\(|`/.test(String(cmd || ''))) {
     found = suspectSubstitutionDenial(stripHeredocs(String(cmd), { until: Date.now() + CHECK_BUDGET_MS, disk: CHECK_BUDGET_DISK }));
@@ -937,6 +938,27 @@ function bashDenial(cmd, opts = {}) {
   const note = opts.instructionNotice;
   if (!deny && note && !note.hit) note.hit = instructionWriteInPatch(cmd, opts);
   return deny;
+}
+
+/* A path the command does not spell out ({}, $f) with .. after it: read again with that path at each depth (lib/hooks/level-readings.js). */
+function levelDenial(cmd, opts) {
+  if (typeof cmd !== 'string' || !/[$`{%]|xargs/.test(cmd) || cmd.length > SHELL_SCAN_CAP) return null;
+  const until = Date.now() + CHECK_BUDGET_MS / 2;
+  let text = stripHeredocs(cmd, { until, disk: CHECK_BUDGET_DISK });
+  if (/\$['"]/.test(text)) text = decodeAnsiC(text);
+  // UP=../..; cat $f/$UP/x: the .. of a variable the command sets are written out.
+  if (/=[^\s;|&]*\.\./.test(text)) {
+    const set = shellAssignments(text, opts).env || {};
+    text = text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (as, a, b) => (String(set[a || b] || '').includes('..') ? set[a || b] : as));
+  }
+  const readings = levelReadings(text, { home: opts.home || os.homedir(), cwd: path.resolve(opts.cwd || process.cwd()) });
+  if (!readings) return TOO_MANY_MESSAGE;
+  for (const reading of readings) {
+    if (Date.now() > until) return TOO_SLOW_MESSAGE;
+    const deny = bashDenialOf(reading, { ...opts, budget: undefined, instructionNotice: undefined });
+    if (deny) return deny;
+  }
+  return null;
 }
 
 /* find ROOT ... -delete / -exec ...: a find that deletes, started at the home folder or above it, whose expression names
@@ -1259,10 +1281,14 @@ function findZnFilesDenial(words, text, opts) {
     if (expr.some((x) => /^-(?:exec|ok)dir$/.test(x)) || (expr.some((x) => /^-(?:exec|ok)$/.test(x)) && expr.some((x) => FIND_PROGRAM_RE.test(x.split(/[\\/]/).pop())))) {
       for (const x of endOf(nth, total).nested) {
         if (x.runs !== undefined) {
-          // find ~/app -execdir rm -r .zn: read as the same command run in the folder above ~/app.
-          const dirs = [...new Set(x.folders.flatMap((f) => (place(f, work) || { dirs: [] }).dirs))].filter((d) => d !== clean(cwd));
-          if (dirs.length > 20 || (opts.execdirDepth || 0) > 2) { how = 'delete or change'; blind = 'text'; break; }
+          // find ~/app -execdir rm -r .zn: read as the same command run in the folder above ~/app, and in the folders below when it goes up with ..
+          const dirsOf = (f) => (place(f, work) || { dirs: [] }).dirs;
+          const ups = upsOf(x.runs);
+          const below = ups ? [...new Set(x.folders.map((f) => holder(f).folder))].flatMap(dirsOf).flatMap((d) => foldersDown(d, ups)) : [];
+          const dirs = [...new Set([...x.folders.flatMap(dirsOf), ...below])].filter((d) => d !== clean(cwd));
+          if (dirs.length > 64 || (opts.execdirDepth || 0) > 2) { how = 'delete or change'; blind = 'text'; break; }
           for (const dir of dirs) {
+            if (overBudget(opts.budget, 5)) return TOO_SLOW_MESSAGE;
             const deny = bashDenialText(x.runs, { home: opts.home, env: opts.env, cwd: dir, execdirDepth: (opts.execdirDepth || 0) + 1 });
             if (deny) return deny;
           }
