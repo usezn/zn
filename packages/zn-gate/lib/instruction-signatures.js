@@ -36,8 +36,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
-const { spawnSync } = require('child_process');
 const { localOnlyEnv } = require('./env-flag');
 
 const BUNDLE_SUFFIXES = ['.sigstore.json', '.bundle'];
@@ -299,7 +297,7 @@ function statusOf(file, settings, deps = {}) {
   if (!tool) return 'no_tool';
   let r;
   try {
-    r = spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false, env: cosignEnv(deps.projectDir), killSignal: 'SIGKILL' });
+    r = require('child_process').spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false, env: cosignEnv(deps.projectDir), killSignal: 'SIGKILL' });
   } catch (_) {
     return 'failed';
   }
@@ -313,7 +311,7 @@ function timeoutFor(deps) {
 }
 
 function digest(text) {
-  return crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+  return require('crypto').createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
 
 const UNREADABLE = Symbol('unreadable');

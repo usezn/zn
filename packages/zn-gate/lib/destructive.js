@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-22.5';
+const COMMAND_RULES_VERSION = '2026-12-22.6';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -119,6 +119,7 @@ const SOURCE_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:source|\.|` + 
 const SHELL_STDIN_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])` + SUBST_SHELL_SRC + String.raw`\s+(?:-\S*\s+)*(?:<\s*<\(|<<<\s*["']?(?:\$\(|` + '`' + String.raw`))\s*` + SUBST_DL_SRC);
 // A PowerShell download piped to iex: iwr URL | iex, (New-Object Net.WebClient).DownloadString(URL) | iex. See psDownloadToIex.
 const PS_DL_START_RE = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\(/i;
+const PS_CALL_NAME_RE = /iex|invoke-expression/i; // PS_CALL_RE needs one of these
 const PS_CALL_RE = /(?:^|[\s;&|(])(?:iex|invoke-expression)\b[\s($]*(?:\(\s*)*(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget|new-object\s+(?:system\.)?net\.webclient)\b/i;
 // PowerShell escapes a character with a backtick (i`wr, Invoke-`Expression). Only a backtick inside a word counts: in
 // POSIX shells a backtick starts a command substitution, so the text is never stripped for the other patterns.
@@ -516,8 +517,10 @@ function foldSubstProgram(text) {
 }
 /* Whether a shell reads a download from a substitution, in the text as written or with the substitution's program name normalised. */
 function substDownloadRuns(text, bare) {
+  // Each pattern below needs a substitution to match.
+  const substitutes = (t) => t.includes('$(') || t.includes('<(') || t.includes('`');
+  if (!substitutes(text) && !substitutes(bare)) return false;
   if (SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || SHELL_HEREDOC_DOWNLOAD_RE.test(text)) return true;
-  if (!(text.includes('$(') || text.includes('<(') || text.includes('`'))) return false;
   const f = foldSubstProgram(text);
   if (f === text) return false;
   const fb = f.length > QUOTE_SCAN_MAX ? f : f.replace(QUOTED_RE, "''");
@@ -2536,7 +2539,7 @@ function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   const psBare = bare.includes('`') || bare.includes('\n')
     ? bare.replace(/`\r?\n/g, ' ').replace(PS_TICK_RE, '').replace(PS_NEXT_PIPE_RE, ' |')
     : bare;
-  if ((substDownloadRuns(text, bare) || psDownloadToIex(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  if ((substDownloadRuns(text, bare) || psDownloadToIex(psBare) || (PS_CALL_NAME_RE.test(psBare) && PS_CALL_RE.test(psBare))) && on('pipe_to_shell')) return 'pipe_to_shell';
   const contentHit = checkDownloadContent(text);
   if (contentHit) return contentHit;
   const braceSubstHit = procSubstBraceHit(text);

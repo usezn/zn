@@ -13,7 +13,7 @@ const { monotonicNow, isFresh } = require('./monotonic');
  * RULES_VERSION: 2026-12-22.6
  */
 
-const RULES_VERSION = '2026-12-22.6';
+const RULES_VERSION = '2026-12-22.7';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -887,8 +887,16 @@ function blankEscapes(text) {
 // While escapeViewsOff > 0 the matching views ignore escape sequences, as before they were handled (see
 // runChain). Every check of a text for escapes in the secret path goes through escapesIn.
 let escapeViewsOff = 0;
+// The last text looked at is remembered: one scan asks about the same text several times.
+let escapesText = null;
+let escapesFound = false;
 function escapesIn(text) {
-  return escapeViewsOff === 0 && ANSI_HINT_RE.test(text);
+  if (escapeViewsOff !== 0) return false;
+  if (text !== escapesText) {
+    escapesFound = ANSI_HINT_RE.test(text);
+    escapesText = text;
+  }
+  return escapesFound;
 }
 // fn() with the escape views off: the redaction as it was before escape sequences were handled (for tests).
 function withoutEscapeViews(fn) {
@@ -1137,11 +1145,17 @@ function isKeyPieceChar(c) {
   return c === 46 || isWrapChar(c);
 }
 
+// Whether a key could go on over the line break at `nl`: a character of a key on both sides of it.
+function mayCutKey(text, nl) {
+  const start = nl > 0 && text[nl - 1] === '\r' ? nl - 1 : nl;
+  return start > 0 && nl + 1 < text.length && isWrapChar(text.charCodeAt(start - 1)) && isWrapChar(text.charCodeAt(nl + 1));
+}
+
 function splitKeyBreak(text, nl, joined, first) {
   const n = text.length;
   const start = nl > 0 && text[nl - 1] === '\r' ? nl - 1 : nl;
   const end = nl + 1;
-  if (start === 0 || end >= n || !isWrapChar(text.charCodeAt(start - 1)) || !isWrapChar(text.charCodeAt(end))) return null;
+  if (!mayCutKey(text, nl)) return null;
   SPLIT_KEY_ASSIGN_RE.lastIndex = end;
   if (SPLIT_KEY_ASSIGN_RE.test(text)) return null;
   let right = end;
@@ -1225,12 +1239,10 @@ function buildInvisibleView(text, escapes) {
   // color code inside or right before a secret must not hide it from the patterns. ESC is not in ZERO_WIDTH_RE.
   if (escapes && escapesIn(text)) for (const m of text.matchAll(SECRET_ANSI_RE)) runs.push(m.index, m.index + m[0].length);
   if (text.length <= MAX_WRAP_VIEW_CHARS && text.includes('\n')) {
-    // Starts of the key prefixes, and end -> start of the breaks joined so far, for splitKeyBreak (null when the
-    // text holds no key prefix). A break is only read when a prefix starts at most SPLIT_KEY_REACH characters before it.
-    const prefixes = [];
-    SPLIT_KEY_PREFIX_RE.lastIndex = 0;
-    for (let pm; (pm = SPLIT_KEY_PREFIX_RE.exec(text)) !== null;) prefixes.push(pm.index);
-    const joined = prefixes.length ? new Map() : null;
+    // Starts of the key prefixes, looked for at the first break that can cut a key, and end -> start of the breaks joined so
+    // far, for splitKeyBreak. A break is only read when a prefix starts at most SPLIT_KEY_REACH characters before it.
+    let prefixes = null;
+    const joined = new Map();
     let k = 0;
     for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) {
       let start = i;
@@ -1242,8 +1254,13 @@ function buildInvisibleView(text, escapes) {
       const m = WRAP_BREAK_AT_RE.exec(text);
       if (m) {
         runs.push(start, start + m[0].length);
-        if (joined) joined.set(start + m[0].length, start);
-      } else if (joined) {
+        joined.set(start + m[0].length, start);
+      } else if (mayCutKey(text, i)) {
+        if (prefixes === null) {
+          prefixes = [];
+          SPLIT_KEY_PREFIX_RE.lastIndex = 0;
+          for (let pm; (pm = SPLIT_KEY_PREFIX_RE.exec(text)) !== null;) prefixes.push(pm.index);
+        }
         while (k < prefixes.length && prefixes[k] + SPLIT_KEY_REACH < i) k++;
         if (k === prefixes.length || prefixes[k] >= i) continue;
         const brk = splitKeyBreak(text, i, joined, prefixes[k]);

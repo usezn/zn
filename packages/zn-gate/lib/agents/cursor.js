@@ -51,7 +51,7 @@ const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
 const { askAsDeny, isPlainAsk, askUserAlert, denyUserText } = require('./ask-deny');
-const launcher = require('./launcher');
+const launcher = () => require('./launcher'); // only installing and removing hooks needs it
 const { whichSync } = require('../broker/markers');
 
 const id = 'cursor';
@@ -225,19 +225,19 @@ function commandFor(opts = {}) {
   if (opts.command) return cfg.hookCommand(id, opts);
   if ((opts.scope || 'user') === 'project') {
     // `zn` from the PATH inside zn's start guard (launcher.projectShCommand / projectWindowsScript): a missing zn or Node.js blocks.
-    return (event) => (platform === 'win32' ? launcher.windowsScriptCommand(launcher.projectWindowsScript(id, event)) : launcher.projectShCommand(id, event, { platform }));
+    return (event) => (platform === 'win32' ? launcher().windowsScriptCommand(launcher().projectWindowsScript(id, event)) : launcher().projectShCommand(id, event, { platform }));
   }
   const node = opts.nodePath || process.execPath;
   const runner = opts.runnerPath || cfg.runnerPath();
   if (platform === 'win32') {
     // Cursor wraps hook commands in PowerShell: the same three steps, inline.
     return (event) => {
-      const script = launcher.windowsScript(id, event, node, runner);
-      return script ? launcher.windowsScriptCommand(script) : cfg.hookCommandWindows(id, opts);
+      const script = launcher().windowsScript(id, event, node, runner);
+      return script ? launcher().windowsScriptCommand(script) : cfg.hookCommandWindows(id, opts);
     };
   }
-  const file = launcher.writeLauncher(id, node, runner, { ...opts, deadlineS: launcher.launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
-  return (event) => launcher.launcherCommand(file, event, platform);
+  const file = launcher().writeLauncher(id, node, runner, { ...opts, deadlineS: launcher().launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
+  return (event) => launcher().launcherCommand(file, event, platform);
 }
 
 function install(opts = {}) {
@@ -309,7 +309,7 @@ function uninstall(opts = {}) {
     // The launcher (see commandFor) is shared by every config of this machine: one uninstall leaves it in place,
     // only the machine-wide uninstall (opts.removeLauncher) deletes it.
     if ((opts.scope || 'user') !== 'project' && opts.removeLauncher === true) {
-      try { fs.unlinkSync(launcher.launcherFile(id, opts)); } catch (_) { /* none */ }
+      try { fs.unlinkSync(launcher().launcherFile(id, opts)); } catch (_) { /* none */ }
     }
   }
   return report;

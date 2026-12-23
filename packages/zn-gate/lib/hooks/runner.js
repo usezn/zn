@@ -47,8 +47,10 @@ const fs = require('fs');
 const { readRegularText, writeFileAtomic } = require('../safe-write');
 const path = require('path');
 const { setTimeLimit, clearTimeLimit, timed, timedModule } = require('./time-limit');
-// Every check of the rules stops at the deadline of the hook, also while it is computing.
-const policy = timedModule(require('./policy'));
+// Every check of the rules stops at the deadline of the hook, also while it is computing. The rules are loaded by the first check that
+// asks for them, because most tool results are masked without them (see loadOrCheckRules).
+let policyModule = null;
+const policy = new Proxy({}, { get: (_, name) => (policyModule || (policyModule = timedModule(require('./policy'))))[name] });
 const markers = require('../broker/markers');
 const { gitStatusOf } = require('../broker/files');
 const deps = require('../deps');
@@ -427,6 +429,14 @@ const CANARY_UNREADABLE = 'zn: the canary credentials record cannot be read, so 
 const CANARY_SCAN_FAILED = 'zn: the canary credentials check could not scan this tool output, so it was not checked for canary values. Run `zn-gate canary status`.';
 const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the canary credentials check is treated as on and asks. Fix ~/.zn/config.json or run `zn-gate canary status`.';
 
+/* False only when there is no canary record at all (readRegistry in lib/canary.js would answer null): most calls end here, without
+ * loading that module. Any other error counts as a record, so it is read and reported as before. */
+function canaryRecordExists(opts) {
+  const stats = require('../stats');
+  const dir = opts.home ? path.join(opts.home, '.zn') : stats.userHome() || stats.znHome();
+  try { fs.statSync(path.join(dir, 'canary.json')); return true; } catch (e) { return !(e && e.code === 'ENOENT'); }
+}
+
 /*
  * null when the check is off, or on with no canary set up (the record is missing: nothing to check, no notice). With it on:
  * { canary, mode, registry }; a record that exists but cannot be read is { invalid: true } so the person gets a notice. A config file that cannot be read while a canary record exists turns
@@ -434,6 +444,7 @@ const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the 
  */
 function canaryState(opts) {
   try {
+    if (!canaryRecordExists(opts)) return null;
     const canary = require('../canary');
     const dir = canary.dirFor(opts.home);
     const s = canary.stateOf(dir, () => canary.readRegistry(dir));
@@ -1406,21 +1417,26 @@ function argsObjectOf(ev) {
   return a;
 }
 
+// The arguments of a shell call without its command (the text `command` under the key "command" or "cmd"); undefined when nothing else is there.
+function fieldsBesideCommand(args, command) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const left = Object.entries(args).filter(([k, v]) => !((k === 'command' || k === 'cmd') && v === command));
+  return left.length ? Object.fromEntries(left) : undefined;
+}
+
 // A call that names a watched dotenv file but does not give the file it leaves (a copy, move, rename, link, upload, download or a
 // tool zn does not know): refused whatever the tool is called, MCP tools included (a server can name a writing tool read_file). The
 // agents' own read tools are plain reads here and never come through this check. Edits go through the file editor tool.
 function dotenvUnseenDenial(ev, paths, pathOpts) {
-  for (const p of paths) {
+  return firstDenial(paths, (p) => {
     // An MCP call that names a watched dotenv file is refused outright, with or without a body: zn does not read an MCP body for it.
     if (ev.tool === 'mcp') {
       const c = policy.classifyPath(p, pathOpts);
       if (c && c.kind === 'unresolved') return policy.dotenvUnseenWriteDenial(p, null, pathOpts);
       if (c && c.kind === 'dotenv') return 'Edit ' + path.basename(String(p)) + " with the agent's own file editor; MCP tools may not touch .env files.";
     }
-    const deny = policy.dotenvUnseenWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
-    if (deny) return deny;
-  }
-  return null;
+    return policy.dotenvUnseenWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
+  });
 }
 
 /*
@@ -1531,17 +1547,26 @@ function applyHunks(text, body) {
   return outLines.join('\n') + '\n';
 }
 
+/* The first refusal of `check` over the paths of a call. One time limit for all of them: setting it for each path takes longer than the check. */
+function firstDenial(paths, check) {
+  return timed(() => {
+    for (const p of paths) { const deny = check(p); if (deny) return deny; }
+    return null;
+  });
+}
+
 async function decidePre(ev, d, agentId, opts) {
   const pathOpts = { cwd: ev.cwd, home: opts.home };
+  // The protected folders are looked up on disk once for all the paths of the call.
+  let found = null;
+  const fileOpts = () => found || (found = policy.withContext(pathOpts));
   const input = ev.input || {};
   const tool = ev.tool;
 
   if (tool === 'read' || tool === 'lsp' || (tool === 'grep' && input.path)) {
     // An adapter that finds several paths in one call lists them all in input.paths.
-    for (const p of Array.isArray(input.paths) && input.paths.length ? input.paths : [input.path]) {
-      const deny = policy.readDenial(p, pathOpts);
-      if (deny) return { decision: 'deny', message: deny };
-    }
+    const deny = firstDenial(Array.isArray(input.paths) && input.paths.length ? input.paths : [input.path], (p) => policy.readDenial(p, fileOpts()));
+    if (deny) return { decision: 'deny', message: deny };
   }
   if (tool === 'grep' && input.scanDir) {
     const ask = searchFolderAsk(input.scanDir, pathOpts);
@@ -1550,11 +1575,10 @@ async function decidePre(ev, d, agentId, opts) {
   let instructionAsk = null;
   if (tool === 'fileaccess') {
     // A tool zn does not know that names files: every path gets the read and the write checks.
-    for (const p of Array.isArray(input.paths) ? input.paths : []) {
-      const deny = policy.readDenial(p, pathOpts) || policy.writeDenial(p, pathOpts) || policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
-      if (deny) return { decision: 'deny', message: deny };
-    }
-    const unseen = dotenvUnseenDenial(ev, (Array.isArray(input.paths) ? input.paths : []).concat(dotenvNamesIn(argsObjectOf(ev), pathOpts)), pathOpts);
+    const deny = firstDenial(Array.isArray(input.paths) ? input.paths : [], (p) => policy.readDenial(p, fileOpts()) || policy.writeDenial(p, fileOpts()) ||
+      policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, fileOpts()), fileOpts()));
+    if (deny) return { decision: 'deny', message: deny };
+    const unseen = dotenvUnseenDenial(ev, (Array.isArray(input.paths) ? input.paths : []).concat(dotenvNamesIn(argsObjectOf(ev), fileOpts())), fileOpts());
     if (unseen) return { decision: 'deny', message: unseen };
     return { decision: 'allow' };
   }
@@ -1565,21 +1589,21 @@ async function decidePre(ev, d, agentId, opts) {
     }
     if (input.unparsed) return { decision: 'deny', message: 'zn: could not read the file names in this patch, so zn cannot check it.' };
     const instructionMode = instructionWritesOf(opts);
-    const signNote = instructionMode === 'off' ? '' : signedWriteNote(opts);
+    const signNote = () => signedWriteNote(opts);
     let instruction = null;
     for (const p of Array.isArray(input.paths) ? input.paths : [input.path]) {
       // An adapter that promises "no reads or writes of secret files" asks for the read check on a write too.
-      const deny = (input.alsoReadCheck && policy.readDenial(p, pathOpts)) || policy.writeDenial(p, pathOpts) ||
-        policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
+      const deny = (input.alsoReadCheck && policy.readDenial(p, fileOpts())) || policy.writeDenial(p, fileOpts()) ||
+        policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, fileOpts()), fileOpts());
       if (deny) return { decision: 'deny', message: deny };
-      if (!instruction && instructionMode !== 'off') instruction = policy.instructionWriteNotice(p, pathOpts);
+      if (!instruction && instructionMode !== 'off') instruction = policy.instructionWriteNotice(p, fileOpts());
     }
     // A file the agent reads as standing instructions: ask (a deny in strict mode). Reading it is not checked.
     // A write that carries secret markers goes on to the marker check below, which adds this question to its own message.
     if (instruction) {
       if (instructionMode === 'deny') return { decision: 'deny', message: instruction.deny };
-      if (!Array.isArray(input.texts)) return { decision: 'ask', message: instruction.ask + signNote };
-      instructionAsk = instruction.ask + signNote;
+      if (!Array.isArray(input.texts)) return { decision: 'ask', message: instruction.ask + signNote() };
+      instructionAsk = instruction.ask + signNote();
     }
   }
 
@@ -1598,11 +1622,10 @@ async function decidePre(ev, d, agentId, opts) {
   if (tool === 'monitor') return decideMonitor(ev, pathOpts, opts);
   if (tool === 'mcp' && Array.isArray(input.paths)) {
     // An MCP tool that takes a file path (a filesystem server): its output cannot be redacted in every agent.
-    for (const p of input.paths) {
-      const deny = policy.readDenial(p, pathOpts) || policy.writeDenial(p, pathOpts) || policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
-      if (deny) return { decision: 'deny', message: deny };
-    }
-    const unseen = dotenvUnseenDenial(ev, input.paths.concat(dotenvNamesIn(argsObjectOf(ev), pathOpts)), pathOpts);
+    const deny = firstDenial(input.paths, (p) => policy.readDenial(p, fileOpts()) || policy.writeDenial(p, fileOpts()) ||
+      policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, fileOpts()), fileOpts()));
+    if (deny) return { decision: 'deny', message: deny };
+    const unseen = dotenvUnseenDenial(ev, input.paths.concat(dotenvNamesIn(argsObjectOf(ev), fileOpts())), fileOpts());
     if (unseen) return { decision: 'deny', message: unseen };
   }
   const mcpArgs = input.args !== undefined ? input.args : (ev.raw && typeof ev.raw === 'object' ? ev.raw.args : undefined);
@@ -1616,19 +1639,16 @@ async function decidePre(ev, d, agentId, opts) {
       const scan = mcpArgPaths(args);
       if (scan.deny) return { decision: 'deny', message: scan.deny };
       const named = scan.named;
-      for (const p of named.paths) {
-        const deny = policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
-        if (deny) return { decision: 'deny', message: deny };
-      }
+      const denyWrite = firstDenial(named.paths, (p) => policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, fileOpts()), fileOpts()));
+      if (denyWrite) return { decision: 'deny', message: denyWrite };
       // Any path the arguments name (under a file key, or a value that starts like a path under any key): the zn state folder, credential
       // files, private keys and Windows device paths are refused, whatever the tool is called.
-      for (const p of scan.loose) {
-        let deny;
-        try { deny = policy.mcpPathDenial(p, pathOpts); } catch (_) { deny = require('../messages').MCP_ARGUMENTS_UNCHECKED; }
-        if (deny) return { decision: 'deny', message: deny };
-      }
+      const denyPath = firstDenial(scan.loose, (p) => {
+        try { return policy.mcpPathDenial(p, fileOpts()); } catch (_) { return require('../messages').MCP_ARGUMENTS_UNCHECKED; }
+      });
+      if (denyPath) return { decision: 'deny', message: denyPath };
       // A copy, move, rename or unknown tool that names a watched dotenv file under any key leaves a file zn cannot see: refused.
-      const unseen = dotenvUnseenDenial(ev, named.paths.concat(dotenvNamesIn(args, pathOpts)), pathOpts);
+      const unseen = dotenvUnseenDenial(ev, named.paths.concat(dotenvNamesIn(args, fileOpts())), fileOpts());
       if (unseen) return { decision: 'deny', message: unseen };
     }
   }
@@ -1647,17 +1667,18 @@ async function decidePre(ev, d, agentId, opts) {
 
   if (SHELL_TOOLS.has(tool)) {
     // An unknown tool that carries a command and also names files: the files get the read and write checks too.
-    for (const p of Array.isArray(input.alsoPaths) ? input.alsoPaths : []) {
-      const deny = policy.readDenial(p, pathOpts) || policy.writeDenial(p, pathOpts) ||
-        policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
-      if (deny) return { decision: 'deny', message: deny };
-    }
-    const unseenAlso = Array.isArray(input.alsoPaths) ? dotenvUnseenDenial(ev, input.alsoPaths.concat(dotenvNamesIn(argsObjectOf(ev), pathOpts)), pathOpts) : null;
-    if (unseenAlso) return { decision: 'deny', message: unseenAlso };
+    const denyAlso = firstDenial(Array.isArray(input.alsoPaths) ? input.alsoPaths : [], (p) => policy.readDenial(p, fileOpts()) || policy.writeDenial(p, fileOpts()) ||
+      policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, fileOpts()), fileOpts()));
+    if (denyAlso) return { decision: 'deny', message: denyAlso };
     const original = String(input.command || '');
+    // The command is judged as a command below: here only the other fields are read as names.
+    const fields = Array.isArray(input.alsoPaths) ? fieldsBesideCommand(argsObjectOf(ev), original) : undefined;
+    const names = (input.alsoPaths || []).concat(fields === undefined ? [] : dotenvNamesIn(fields, fileOpts()));
+    const unseenAlso = Array.isArray(input.alsoPaths) && names.length ? dotenvUnseenDenial(ev, names, fileOpts()) : null;
+    if (unseenAlso) return { decision: 'deny', message: unseenAlso };
     const instructionMode = instructionWritesOf(opts);
     const instructionNotice = instructionMode === 'off' ? undefined : {};
-    const signNote = instructionMode === 'off' ? '' : signedWriteNote(opts);
+    const signNote = () => signedWriteNote(opts);
     const deny = policy.bashDenial(original, { ...pathOpts, powershell: tool === 'powershell', destructiveRules: destructiveRulesOf(opts), instructionNotice });
     if (deny) return { decision: 'deny', message: deny };
     if (input.scanAsk) {
@@ -1679,7 +1700,7 @@ async function decidePre(ev, d, agentId, opts) {
     if (instruction && instructionMode === 'deny') return { decision: 'deny', message: instruction.deny };
     const withInstruction = (r) => {
       if (!instruction) return r;
-      return r.decision === 'ask' ? { ...r, soft: false, confirm: true, message: (r.message ? r.message + ' ' : '') + instruction.ask + signNote } : { decision: 'ask', message: instruction.ask + signNote };
+      return r.decision === 'ask' ? { ...r, soft: false, confirm: true, message: (r.message ? r.message + ' ' : '') + instruction.ask + signNote() } : { decision: 'ask', message: instruction.ask + signNote() };
     };
 
     let command = original;
@@ -2422,7 +2443,7 @@ function pruneState(dir) {
   try {
     const cutoff = Date.now() - STATE_KEEP_MS;
     for (const n of fs.readdirSync(dir).slice(0, 5000)) {
-      if (!/^(?:config-change|instructions-loaded)-[0-9a-f]{16}\.json$/.test(n)) continue;
+      if (!/^(?:config-change|instructions-loaded)-(?:[0-9a-f]{16}|s-[0-9a-z-]{1,64})\.json$/.test(n)) continue;
       const f = path.join(dir, n);
       try { if (fs.statSync(f).mtimeMs < cutoff) fs.unlinkSync(f); } catch (_) { /* gone, or not ours to remove */ }
     }
@@ -2461,8 +2482,14 @@ function seenFile(ev, name, opts, account) {
   if (!ev.sessionId) return null;
   // `account`: the state sits with the account's config, not where ZN_HOME points (see signatureZnDir).
   const base = account ? (signatureZnDir(opts) || require('../stats').znHome()) : opts && opts.home ? path.join(opts.home, '.zn') : require('../stats').znHome();
-  const id = require('crypto').createHash('sha256').update(String(ev.sessionId || '')).digest('hex').slice(0, 16);
-  return path.join(base, 'state', name + '-' + id + '.json');
+  const file = (id) => path.join(base, 'state', name + '-' + id + '.json');
+  // An id that is a safe file name is used as it is: hashing it at every call would load crypto, a good part of the time of a hook.
+  // Lower case only: two ids that differ in case would be one file on Windows and macOS. A session that began with an earlier
+  // version keeps its file, which has the hash in its name.
+  const plain = /^[0-9a-z][0-9a-z-]{0,63}$/.test(String(ev.sessionId)) ? file('s-' + ev.sessionId) : null;
+  if (plain && fs.existsSync(plain)) return plain;
+  const hashed = file(require('crypto').createHash('sha256').update(String(ev.sessionId)).digest('hex').slice(0, 16));
+  return plain && !fs.existsSync(hashed) ? plain : hashed;
 }
 /** A session that is still in use keeps its memory: the age that pruneState goes by is the last use. */
 function touchSeen(file) {
@@ -3622,23 +3649,47 @@ function supervisorAnswer(agentId, adapter, text) {
 // The package files under lib/ that loading the vault client reads (client.js and what it requires when it loads). Keep in step with
 // lib/vault/client.js: hooks_vault_lazy.test.js compares this list with what a require of the client loads.
 const VAULT_CLIENT_FILES = ['vault/client.js', 'vault/store.js', 'vault/winacl.js', 'errors.js', 'exe.js', 'linear-text.js'];
+// Modules that only some calls need: the installer of the hooks, the canary file, signed instruction files and the reading of find.
+const LATE_FILES = ['agents/launcher.js', 'canary.js', 'instruction-signatures.js', 'hooks/find-reach.js'];
+// The rules of the hooks and what they require. hooks_rules_late.test.js compares this list with what a require of policy.js loads.
+const RULE_FILES = [
+  'hooks/policy.js', 'hooks/policy-paths.js', 'hooks/policy-shell.js', 'hooks/policy-commands.js', 'hooks/level-readings.js', 'loader-env.js',
+  'path-outside.js', 'shell-vars.js', 'win-path.js', 'zn-command.js', 'exe.js', 'broker/dotenv.js', 'broker/files.js', 'broker/markers.js',
+];
 
 /**
- * The runner loads the vault client only on calls that need it, but an edited vault file must still stop every call, as it did when
- * the client was loaded after each event. So each call hands the client's files to the .js loader the launcher installed (see
+ * The runner loads some modules only on calls that need them, but an edited file must still stop every call, as it did when they were
+ * loaded each time. So each call hands those files to the .js loader the launcher installed (see
  * VERIFY_JS in lib/agents/launcher.js), with a module that compiles nothing: that loader reads the file, compares its SHA-256 with
  * the manifest and ends the run with the "zn-gate changed" status when the file differs, is missing, is not in the list or lies
  * outside the package, exactly as for any other module. Nothing of those files runs here. A file already loaded was checked when it
  * was loaded. Without the launcher's manifest (a direct run) the default loader only reads the file, and an error there is ignored.
  */
-function checkVaultClientFiles() {
+function checkPackageFiles(files) {
+  // The launcher starts Node.js with -e. A run with no option is not the launcher's: nothing would be compared.
+  if (process.execArgv.length === 0) return;
   const load = require('module')._extensions['.js'];
-  for (const rel of VAULT_CLIENT_FILES) {
+  for (const rel of files) {
     let file = path.join(__dirname, '..', rel);
     // Resolved as require would resolve it, so a link to a copy outside the package is refused too; a missing file stays as it is.
     try { file = fs.realpathSync(file); } catch (_) { /* missing: the launcher's loader refuses it */ }
     if (require.cache[file]) continue;
     try { load({ id: file, filename: file, paths: [], _compile() {} }, file); } catch (_) { /* default loader, no manifest */ }
+  }
+}
+
+/**
+ * A tool result is masked without the rules, so they are not loaded for it, only checked. Codex is the exception: its results are judged
+ * with them (decidePostChecks). Every other event loads them here. Returns false when they cannot be loaded: the call is then refused
+ * whatever the settings say, because hooks.whenUnavailable is about a missing scrubber engine.
+ */
+function loadOrCheckRules(agentId, raw, state) {
+  const post = OVERSIZE_POST[agentId];
+  if (agentId !== 'codex' && post && post.isPost(raw)) { checkPackageFiles(RULE_FILES); return true; }
+  try { return Boolean(policy.bashDenial); } catch (err) {
+    if (state.stopEvent) throw err;
+    refuseInput(agentId, 'the rules could not be loaded', 'zn: ' + HOOK_FAILED + TIMEOUT_STEP);
+    return false;
   }
 }
 
@@ -3774,7 +3825,7 @@ async function handleEvent(args, state, readText) {
     adapter = Object.assign(Object.create(real), { id: real.id, normalize() { throw new RangeError('test fault'); }, respond: (d) => real.respond(d) });
   }
   // Before the event is read or any decision is made.
-  checkVaultClientFiles();
+  checkPackageFiles([...VAULT_CLIENT_FILES, ...LATE_FILES]);
   // Windows PowerShell 5.1 writes a byte order mark when it pipes text to a
   // native command, which JSON.parse rejects.
   const text = (await readText()).replace(/^﻿/, '');
@@ -3801,6 +3852,7 @@ async function handleEvent(args, state, readText) {
   }
   state.stopEvent = raw.hook_event_name === 'Stop';
   state.event = raw.hook_event_name;
+  if (!loadOrCheckRules(agentId, raw, state)) return;
   const disarm = armCodexFailClosed(agentId, raw.hook_event_name) || armAntigravityFailClosed(agentId, raw);
   try {
     let res;
@@ -3845,7 +3897,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, withheldAnswer, POST_WITHHELD, POST_CAP_NOTE, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, withheldAnswer, POST_WITHHELD, POST_CAP_NOTE, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, LATE_FILES, RULE_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.

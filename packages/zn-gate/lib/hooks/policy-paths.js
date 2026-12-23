@@ -8,7 +8,8 @@
  * os and path modules included, so a test that loads policy.js with another path module gets it here too).
  */
 
-module.exports = function policyPaths(deps) {
+// In parentheses, so Node.js compiles it with the file and the compile cache keeps it.
+module.exports = (function policyPaths(deps) {
   const {
     fs, os, path, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, OPAQUE_WRITE, PRELOAD_WRITE_NAMES,
     targetsOf, znCommand, normalizeWin32Spelling,
@@ -93,6 +94,16 @@ const CREDENTIAL_RES = [
   [/(^|\/)\.zcode\/v2\/provider_config\.json$/, 'Zcode model provider credentials'],
   [/(^|\/)(?:\.gnupg|AppData\/Roaming\/gnupg)\/.+$/i, 'GnuPG keyring'],
 ];
+// Node.js compiles a regular expression the first time it is used, in every hook. Most patterns of the lists below and above start with a
+// name that begins with a dot, so they are only tried on a path that has such a name. The GnuPG ones need that name.
+const DOT_NAME_RE = /(?:^|\/)\./;
+const DOT_NAME_SOURCE = '(^|\\/)\\.';
+const GNUPG_NAME_RE = /gnupg/i;
+const patternsFor = (list, s) => {
+  const dots = DOT_NAME_RE.test(s);
+  const gnupg = GNUPG_NAME_RE.test(s);
+  return list.filter(([re]) => (dots || !re.source.startsWith(DOT_NAME_SOURCE)) && (gnupg || !GNUPG_NAME_RE.test(re.source)));
+};
 // The GnuPG home folder itself: archiving, copying or searching it as a whole reads every key in it. Only the gpg
 // programs, which use their own home folder, may name it.
 const GNUPG_DIR_RE = /(^|\/)(?:\.gnupg|AppData\/Roaming\/gnupg)\/?$/i;
@@ -255,7 +266,14 @@ function shortNameGlob(text) {
   return found ? { glob: out, lastShort } : null;
 }
 /** The pattern, ignoring case where the platform does. */
-const ci = (re) => (caseInsensitive() && !re.flags.includes('i') ? new RegExp(re.source, re.flags + 'i') : re);
+const CI_RES = new Map(); // each case-blind copy is made (and compiled) once
+const ci = (re) => {
+  if (!caseInsensitive() || re.flags.includes('i')) return re;
+  if (re.global || re.sticky) return new RegExp(re.source, re.flags + 'i'); // keeps a position of its own
+  let c = CI_RES.get(re);
+  if (!c) CI_RES.set(re, (c = new RegExp(re.source, re.flags + 'i')));
+  return c;
+};
 
 // Environment variables that name agent configuration. Unset, they cannot be
 // resolved here, so a path that uses them is treated as agent configuration.
@@ -396,6 +414,12 @@ function contextOf(opts = {}) {
 }
 
 /**
+ * The same options with the protected folders already looked up on disk, for a call that names many paths. Not for a shell command: it can
+ * set the variables that move those folders, so bashDenial looks them up itself.
+ */
+function withContext(opts) { return { ...opts, ctx: contextOf(opts) }; }
+
+/**
  * Classify a resolved absolute path. `ctx` comes from contextOf.
  */
 /* The protected class of a path relative to a home folder (.zn, the plugin folders and the plugin state), or null. */
@@ -530,7 +554,7 @@ function classifyResolved(abs, ctx) {
     const wide = zh === '' || zh === fsRoot || homes.some(sameHome);
     if (!wide && (s === zh || s.startsWith(zh + '/'))) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ZN_HOME' };
   }
-  for (const [re, reason] of AGENT_CONFIG_RES) if (cis(re).test(s)) return { kind: 'agent_config', reason };
+  for (const [re, reason] of patternsFor(AGENT_CONFIG_RES, s)) if (cis(re).test(s)) return { kind: 'agent_config', reason };
   for (const h of homes) {
     const prefix = h.endsWith('/') ? h : h + '/';
     const fp = fold(prefix);
@@ -556,8 +580,8 @@ function classifyResolved(abs, ctx) {
   if (platformCaseInsensitive() ? s.endsWith('.pub') : slash(abs).endsWith('.pub')) return null;
   if (creds.files.has(s)) return { kind: 'credential', reason: 'a file named by a credential environment variable' };
   for (const d of creds.dirs) if (s === d || s.startsWith(d + '/')) return { kind: 'credential', reason: 'a directory named by a credential environment variable' };
-  for (const [re, reason] of CREDENTIAL_RES) if (cis(re).test(s)) return { kind: 'credential', reason };
-  if (cis(GNUPG_DIR_RE).test(s)) return { kind: 'credential', reason: GNUPG_DIR_REASON };
+  for (const [re, reason] of patternsFor(CREDENTIAL_RES, s)) if (cis(re).test(s)) return { kind: 'credential', reason };
+  if (GNUPG_NAME_RE.test(s) && cis(GNUPG_DIR_RE).test(s)) return { kind: 'credential', reason: GNUPG_DIR_REASON };
   if (homes.some((x) => fs0 === fold(x) + '/.npmrc' || fs0 === fold(x) + '/.pypirc')) return { kind: 'credential', reason: 'package registry token' };
   // With "\" a separator too, so a Windows spelling names the same file on every platform.
   const base = path.basename(s);
@@ -1615,7 +1639,7 @@ const SHELL_PATCH_WRITES_RE = /^\*\*\* (?:(?:Add|Update) File|Move to): (.+)$/gm
     DIR_STACK_RE, expandHome, slash, PRIVATE_KEY_RE, KEY_SCAN_BYTES, DOTENV_SCAN_BYTES, GNUPG_DIR_REASON,
     GPG_PROGRAMS, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, GPG_SECRET_EXPORT_RE, GPG_SECRET_EXPORT_MESSAGE,
     GPG_AGENT_WORD_RE, GPG_AGENT_HIDDEN_INPUT_RE, GPG_AGENT_RUN_OPTION_RE, GPG_AGENT_SAFE_CONTROL,
-    GPG_AGENT_HIDDEN_INPUT_MESSAGE, ENV_REF_RE, keyOf, expandEnv, contextOf, homeRelClass, protectedElsewhere,
+    GPG_AGENT_HIDDEN_INPUT_MESSAGE, ENV_REF_RE, keyOf, expandEnv, contextOf, withContext, homeRelClass, protectedElsewhere,
     CD_READ_KINDS, ZN_STATE_NAME_RE, CRED_HOME_DIRS, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings, bothReadings,
     UNRESOLVED_MESSAGE, resolvedOf, resolvedOrDeny, physicalDotDot, classifyPath, GLOB_RE, expandBraces, braceWords,
     braceShellWords, globClassEnd, globClassSource, globRegExp, GLOB_WORK_MAX, globClass, globOnDisk, classifyWord,
@@ -1625,4 +1649,4 @@ const SHELL_PATCH_WRITES_RE = /^\*\*\* (?:(?:Add|Update) File|Move to): (.+)$/gm
     instructionWriteNotice, INSTRUCTION_WRITERS, INSTRUCTION_DEST_LAST, commandWordAt, programWriteTargets,
     instructionWriteInWords, SHELL_PATCH_WRITES_RE, HOME_TOKEN_NAME_RE, thisMachine,
   };
-};
+});

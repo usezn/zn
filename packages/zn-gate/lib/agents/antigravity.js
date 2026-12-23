@@ -48,7 +48,7 @@ const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('../nest-limits');
 const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
-const launcher = require('./launcher');
+const launcher = () => require('./launcher'); // only installing and removing hooks needs it
 const policy = require('../hooks/policy');
 const { winCommandText } = require('../zn-command');
 
@@ -470,25 +470,25 @@ function commandFor(opts = {}, notes = []) {
   // A project install is shared through the repository, so it names `zn` on the PATH instead of this machine's
   // launcher, with its own guard: a missing zn or node ends in a deny that says how to repair it.
   if ((opts.scope || 'user') === 'project') {
-    return platform === 'win32' ? launcher.windowsScriptCommand(launcher.projectWindowsScript(id)) : launcher.projectShCommand(id);
+    return platform === 'win32' ? launcher().windowsScriptCommand(launcher().projectWindowsScript(id)) : launcher().projectShCommand(id);
   }
   const node = opts.nodePath || process.execPath;
   const runner = opts.runnerPath || cfg.runnerPath();
   if (platform === 'win32') {
-    const script = launcher.windowsScript(id, 'PreToolUse', node, runner);
-    return script ? launcher.windowsScriptCommand(script) : cfg.hookCommandWindows(id, { ...opts, encodedCommand: true });
+    const script = launcher().windowsScript(id, 'PreToolUse', node, runner);
+    return script ? launcher().windowsScriptCommand(script) : cfg.hookCommandWindows(id, { ...opts, encodedCommand: true });
   }
   // Antigravity splits the command on spaces and runs it with no shell, so a quote becomes part of the file name
   // and the hook never starts: the launcher path goes in unquoted. A path that would need quotes cannot be used.
   // No path without spaces: nothing that Antigravity can start can be written, so refuse instead of writing a hook that never runs.
-  const file = launcher.launcherFile(id, opts);
-  if (!launcher.plainPathOk(file)) throw new Error(launcher.spaceMessage(file));
-  const script = launcher.writeLauncher(id, node, runner, { ...opts, deadlineS: launcher.launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
+  const file = launcher().launcherFile(id, opts);
+  if (!launcher().plainPathOk(file)) throw new Error(launcher().spaceMessage(file));
+  const script = launcher().writeLauncher(id, node, runner, { ...opts, deadlineS: launcher().launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
   // Linux: the static launcher first (see static-launcher.js), in the same folder, so its path needs no quotes either.
   const sl = require('./static-launcher');
   const st = sl.useStatic(opts, notes, id);
-  if (st && launcher.plainPathOk(st)) return sl.execParts(st, id, 'PreToolUse', script, ['PreToolUse']).join(' ');
-  return launcher.launcherCommand(script, 'PreToolUse', platform, { plain: true });
+  if (st && launcher().plainPathOk(st)) return sl.execParts(st, id, 'PreToolUse', script, ['PreToolUse']).join(' ');
+  return launcher().launcherCommand(script, 'PreToolUse', platform, { plain: true });
 }
 
 function install(opts = {}) {
@@ -551,7 +551,7 @@ function uninstall(opts = {}) {
   // The launcher (see commandFor) is shared by every config of this machine: one uninstall leaves it in place,
   // only the machine-wide uninstall (opts.removeLauncher) deletes it.
   if ((opts.scope || 'user') !== 'project' && opts.removeLauncher === true) {
-    try { fs.unlinkSync(launcher.launcherFile(id, opts)); } catch (_) { /* none */ }
+    try { fs.unlinkSync(launcher().launcherFile(id, opts)); } catch (_) { /* none */ }
   }
   return report;
 }

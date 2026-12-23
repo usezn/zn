@@ -13,7 +13,6 @@
  * EFOREIGN for a file of another user) and a message that says what is wrong. */
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 
 const K = fs.constants;
 const NOFOLLOW = K.O_NOFOLLOW || 0;
@@ -76,9 +75,16 @@ function renameOver(tmp, file) {
   }
 }
 
+/* The part of a temporary name that keeps two writes apart, next to the process id: the clock in nanoseconds. Nothing rests on it being
+ * hard to guess: the file is created exclusively and no link is followed, so a name that is already taken ends in an error. That is why
+ * it does not load crypto, which costs every hook call that saves its statistics more time than the write itself. */
+function tmpId() {
+  return process.hrtime.bigint().toString(36);
+}
+
 /**
  * writeFileAtomic(file, data, {mode, replaceSpecial})
- * Temporary file with a random name (exclusive, no links followed, 0600 by default), then an atomic rename. When the target
+ * Temporary file with a name of its own (exclusive, no links followed, 0600 by default), then an atomic rename. When the target
  * exists and is a link or not a regular file the write is refused, unless replaceSpecial is true: then the entry is
  * replaced by the new file (the link or pipe itself goes, never what it points to). Whatever a hard link points to is left
  * alone: the rename replaces the name, not the other file.
@@ -86,7 +92,7 @@ function renameOver(tmp, file) {
 function writeFileAtomic(file, data, opts) {
   const o = opts || {};
   if (!o.replaceSpecial) checkDestination(file);
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.zn-tmp`);
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${tmpId()}.zn-tmp`);
   let done = false;
   try {
     const fd = fs.openSync(tmp, K.O_WRONLY | K.O_CREAT | K.O_EXCL | NOFOLLOW, o.mode === undefined ? 0o600 : o.mode);

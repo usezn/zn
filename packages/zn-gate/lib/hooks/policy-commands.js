@@ -9,9 +9,10 @@
  */
 
 const { levelReadings, foldersDown, holder, upsOf, plainFolders } = require('./level-readings');
-const { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, printedGoesTo, shadowOf, globMatch, newWork } = require('./find-reach');
+const findReach = () => require('./find-reach'); // loaded only for a command that names find or bfs
 
-module.exports = function policyCommands(deps) {
+// In parentheses, so Node.js compiles it with the file and the compile cache keeps it.
+module.exports = (function policyCommands(deps) {
   const {
     fs, os, path, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
     expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf,
@@ -25,7 +26,7 @@ module.exports = function policyCommands(deps) {
     DOTENVX_KNOWN_SUBS, DOTENV_VALUE_OPTIONS, PACKAGE_RUNNERS, PACKAGE_RUNNER_PAIRS, PACKAGE_RUNNER_PAIR_HEADS,
     PACKAGE_RUNNER_FLAGS, PLAIN_NAME_RE, dotenvReadOnlyWord, AGENT_CONFIG_MENTION_RE, agentsDirRiskyRe,
     AGENTS_DIR_ANY_RE, AGENTS_SEG_RE, MID_DOTDOT_RE, AGENTS_PROTECTED, mayRunCurl, mayHaveAtFiles, markLinkWords,
-    RESERVED_WORDS, ASSIGNMENT_RE, ZN_ADMIN_RE, npmExecInit, XARGS_AUDIT_RE, refreshCommand, SHELL_SCAN_CAP,
+    RESERVED_WORDS, ASSIGNMENT_RE, ZN_NAME_RE, ZN_ADMIN_RE, npmExecInit, XARGS_AUDIT_RE, refreshCommand, SHELL_SCAN_CAP,
     vaultMessage, TOO_LONG_MESSAGE, CHECK_BUDGET_MS, TOO_MANY_MESSAGE, CHECK_BUDGET_DISK, TOO_SLOW_MESSAGE,
     shellPatchMessage, SHELL_CODE_DEPTH, TOO_NESTED_MESSAGE, SHELL_NAMES, programName, FALLBACK_LAUNCHERS,
     FALLBACK_HEAVY_MAX, launcherCodes, BRACE_LAUNCHERS, WIN_SEPARATOR_BEFORE_WILDCARD_RE, WIN_SEPARATOR_READING, thisMachine,
@@ -396,6 +397,7 @@ function adminCommand(cmd) {
 function adminCommandText(cmd) {
   const text = String(cmd || '');
   for (const t of text.length <= 100 * 1024 ? [text, dequoteShell(text)] : [text]) {
+    if (!ZN_NAME_RE.test(t)) continue;
     const m = ZN_ADMIN_RE.exec(t);
     if (m) return /^audit\b/i.test(m[4]) ? 'audit --approve' : m[4].replace(/\s+/g, ' ');
     if (XARGS_AUDIT_RE.test(t)) return 'audit --approve';
@@ -1117,7 +1119,7 @@ function plainFindWord(text) {
       const piece = text.slice(a, b);
       if (a < done || !/["'\\]/.test(piece)) continue;
       const plain = unquoted(piece);
-      if (plain === null || !FIND_PROGRAM_RE.test(plain.split('/').pop())) continue;
+      if (plain === null || !findReach().FIND_PROGRAM_RE.test(plain.split('/').pop())) continue;
       out += text.slice(done, a) + plain;
       done = b;
       break;
@@ -1129,20 +1131,27 @@ function plainFindWord(text) {
 function findZnFilesDenial(words, text, opts) {
   // $'/home/x' is a plain word to the shell.
   const spelled = plainFindWord(/\$['"]/.test(text) ? decodeAnsiC(text) : text);
-  if (!/find|bfs/i.test(spelled)) return null;
+  return /find|bfs/i.test(spelled) ? findInZnFolders(words, text, spelled, opts) : null;
+}
+
+function findInZnFolders(words, text, spelled, opts) {
+  const { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, printedGoesTo, shadowOf, globMatch, newWork } = findReach();
   if (spelled !== text) { text = spelled; words = allWords(text, false); }
   const ctx = opts.ctx || contextOf(opts);
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
   const cwd = path.resolve(opts.cwd || process.cwd());
-  const clean = (d) => slash(path.resolve(d)).replace(/(.)\/$/, '$1');
+  // On Windows the root of a drive is kept as C:, which Windows itself reads as the current folder of that drive: rooted() gives C:/ back.
+  const DRIVE_RE = /^[A-Za-z]:$/;
+  const clean = (d) => (DRIVE_RE.test(d) ? d : slash(path.resolve(d)).replace(/(.)\/$/, '$1'));
+  const rooted = (d) => (DRIVE_RE.test(d) ? d + '/' : d);
   // Where a path leads when links are followed.
   const realDirs = new Map();
   const realOf = (dir) => {
     let real = realDirs.get(dir);
     if (real === undefined) {
       real = dir;
-      try { real = fs.realpathSync.native(dir); } catch (_) { /* not there: taken as written */ }
+      try { real = fs.realpathSync.native(rooted(dir)); } catch (_) { /* not there: taken as written */ }
       realDirs.set(dir, real);
     }
     return real;
@@ -1217,7 +1226,7 @@ function findZnFilesDenial(words, text, opts) {
   const linksIn = (dir) => {
     if (!linkLists.has(dir)) {
       let names = [];
-      try { names = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 5000).filter((e) => e.isSymbolicLink()).map((e) => e.name); } catch (_) { /* not there */ }
+      try { names = fs.readdirSync(rooted(dir), { withFileTypes: true }).slice(0, 5000).filter((e) => e.isSymbolicLink()).map((e) => e.name); } catch (_) { /* not there */ }
       linkLists.set(dir, names);
     }
     return linkLists.get(dir);
@@ -1236,7 +1245,11 @@ function findZnFilesDenial(words, text, opts) {
     if (/[$`]/.test(typed) || /^~/.test(typed) || (opts.unknownVars && opts.unknownVars.size && /\$/.test(from))) return null;
     const relative = !path.isAbsolute(typed) && !/^[A-Za-z]:/.test(typed);
     if (relative && bases.unknown) return null;
-    const dirs = (relative ? [cwd, ...bases.dirs.map((b) => behindLinks(slash(b)) || b), ...(entered ? entered.dirs : []), ...(linked ? linkedFolders() : [])] : [cwd]).map((b) => clean(path.resolve(b, typed)));
+    // On Windows /c/Users/me, /cygdrive/c/... and /mnt/c/... are C:/Users/me: read as written and as the drive.
+    const drive = winSpelled(typed, opts);
+    if (drive.unresolved) return null;
+    const forms = [...new Set([typed, slash(drive.text)])];
+    const dirs = (relative ? [cwd, ...bases.dirs.map((b) => behindLinks(slash(b)) || b), ...(entered ? entered.dirs : []), ...(linked ? linkedFolders() : [])] : [cwd]).flatMap((b) => forms.map((t) => clean(path.resolve(rooted(b), t))));
     if (!/[*?[{]/.test(typed)) {
       // Where links lead: up/ with up -> .. is the folder above. A link that find itself would not follow counts too.
       const real = new Set(dirs);
@@ -1255,7 +1268,7 @@ function findZnFilesDenial(words, text, opts) {
       const real = clean(realOf(parent));
       const under = (d) => { const full = clean([d, ...rest].join('/')); if (!dirs.includes(full)) dirs.push(full); };
       if (real !== parent && !dirs.includes(clean(real + '/' + [name, ...rest].join('/')))) dirs.push(clean(real + '/' + [name, ...rest].join('/')));
-      for (const link of linksIn(parent)) if (/\{/.test(name) || globMatch(name, link, true, work)) under(clean(realOf(path.join(parent, link))));
+      for (const link of linksIn(parent)) if (/\{/.test(name) || globMatch(name, link, true, work)) under(clean(realOf(path.join(rooted(parent), link))));
     }
     // A starting point with a wildcard: each folder above (or at) zn's that it can name.
     const at = new Set();
@@ -1355,7 +1368,7 @@ function findZnFilesDenial(words, text, opts) {
           if (dirs.length > 64 || (opts.execdirDepth || 0) > 2) { how = 'delete or change'; blind = 'text'; break; }
           for (const dir of dirs) {
             if (overBudget(opts.budget, 5)) return TOO_SLOW_MESSAGE;
-            const deny = bashDenialText(x.runs, { home: opts.home, env: opts.env, cwd: dir, execdirDepth: (opts.execdirDepth || 0) + 1 });
+            const deny = bashDenialText(x.runs, { home: opts.home, env: opts.env, cwd: rooted(dir), execdirDepth: (opts.execdirDepth || 0) + 1 });
             if (deny) return deny;
           }
           continue;
@@ -3343,4 +3356,4 @@ function denialOf(c, text, opts) {
     allWords, adminCommand, shellCodesOf, stripHeredocs, bashDenial, decodeAnsiC, GIT_WRAPPERS, SKIPPED_PROGRAM_RE,
     skipWrapper, gitStart, adminDenial, foldedSpaces,
   };
-};
+});

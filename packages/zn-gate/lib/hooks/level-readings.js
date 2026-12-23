@@ -208,7 +208,7 @@ function namesOf(home) {
 function plainFolders(text, home) {
   let out = text;
   for (const name of out.includes('~') ? namesOf(home) : []) {
-    out = out.replace(new RegExp('(^|[\\s;|&(<>=:"\'`{,])~' + name.replace(/[.]/g, '\\.') + '(?=[\\s;|&)<>/:"\'`},]|$)', 'g'), '$1~');
+    out = out.replace(new RegExp('(^|[\\s;|&(<>=:"\'`{,])~' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=[\\s;|&)<>/:"\'`},]|$)', 'g'), '$1~');
   }
   if (/\$\{?PWD\b|~\+/.test(out) && MOVES_RE.test(bare(out))) {
     out = out.replace(/\$(?:PWD\b|\{PWD\})/g, '.').replace(/(^|[\s;|&(<>=:"'`])~\+(?=[\s;|&)<>/"'`]|$)/g, '$1.');

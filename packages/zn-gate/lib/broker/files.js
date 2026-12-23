@@ -8,7 +8,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 // child_process is loaded on the first git call: most hook calls never ask git, and loading it costs a few milliseconds.
 let spawnSyncLazy = null;
 function spawnSync(...args) {
@@ -118,7 +117,7 @@ function targetsOf(file, opts = {}) {
  * through the rename); the rename then replaces the target in one step.
  */
 function writeFileAtomic(file, data, mode = 0o600) {
-  const tmp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + process.pid + '.' + crypto.randomBytes(8).toString('hex') + '.zn-tmp');
+  const tmp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + process.pid + '.' + require('crypto').randomBytes(8).toString('hex') + '.zn-tmp');
   const fd = fs.openSync(tmp, 'wx', mode);
   try {
     try { fs.writeFileSync(fd, data); } finally { fs.closeSync(fd); }
