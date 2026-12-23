@@ -946,12 +946,24 @@ function levelDenial(cmd, opts) {
   const until = Date.now() + CHECK_BUDGET_MS / 2;
   let text = stripHeredocs(cmd, { until, disk: CHECK_BUDGET_DISK });
   if (/\$['"]/.test(text)) text = decodeAnsiC(text);
+  if (text.includes('\\\n') || text.includes('\\\r\n')) text = text.replace(/\\\r?\n/g, '');
+  text = text.replace(/\$\( {0,9}\)|``/g, '');
+  const env = opts.env || process.env;
+  const set = /[A-Za-z0-9_]=/.test(text) ? shellAssignments(text, opts).env || {} : {};
   // UP=../..; cat $f/$UP/x: the .. of a variable the command sets are written out.
   if (/=[^\s;|&]*\.\./.test(text)) {
-    const set = shellAssignments(text, opts).env || {};
     text = text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (as, a, b) => (String(set[a || b] || '').includes('..') ? set[a || b] : as));
   }
-  const readings = levelReadings(text, { home: opts.home || os.homedir(), cwd: path.resolve(opts.cwd || process.cwd()) });
+  // A variable has a known value when the command sets it once, or leaves the one it has: every other mention of it could be a loop or a read.
+  const values = new Map();
+  const known = (name) => {
+    if (!values.has(name) && values.size < 100) {
+      const named = text.match(new RegExp('(?<![\\w${.-])' + name + '(?![\\w-])', 'g'));
+      values.set(name, named ? named.length === 1 && Object.hasOwn(set, name) : Boolean(env[name]));
+    }
+    return values.get(name) === true;
+  };
+  const readings = levelReadings(text, { home: opts.home || os.homedir(), cwd: path.resolve(opts.cwd || process.cwd()), known });
   if (!readings) return TOO_MANY_MESSAGE;
   for (const reading of readings) {
     if (Date.now() > until) return TOO_SLOW_MESSAGE;

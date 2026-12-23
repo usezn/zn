@@ -601,6 +601,7 @@ An optional setting lets zn-gate answer "yes" to a small set of Bash commands th
     zn, or every file it matches, is allowed, like a recursive `grep`;
   - a `find` told to follow links, when a link below its starting folder leads to `~/.zn`;
   - a path to zn's files written in a form that the hooks do not recognise in other commands either;
+  - a path to zn's files that the text only shows in parts, which a function or another program such as `sed` puts together;
   - a program other than `sudo`, `env` and `doas` that changes the working folder;
   - a variable without quotes given as the value of a `find` option, which could hold more options;
   - a command that hides the word `find`, for example behind an alias, a variable or a pattern in a path, or that reaches a

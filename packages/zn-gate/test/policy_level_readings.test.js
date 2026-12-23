@@ -42,10 +42,34 @@ test('a path that a command does not spell out is read at each depth when .. fol
     'for f in ../a ../b ../c; do cp $f ../out; done', 'cp "$SRC"/../*.md docs/', 'node "$(npm root)/../scripts/x.js"', 'find . -name .git -exec dirname {} \\; | xargs -I{} git -C {} log ..origin/main']) allowed(cmd);
 });
 
+test('the folder of a match, or the starting point itself, counts as a depth too', () => {
+  for (const cmd of [`for f in $(find . -name x); do cat \${f%/*/*}/../${KEY}; done`, `for f in $(find . -name x); do cat $(dirname $f)/../${KEY}; done`, `find . -name x | parallel cat {//}/../${KEY}`,
+    `find . -name x | xargs -n1 dirname | xargs -I{} cat {}/../${KEY}`, `find . -name x -printf '%h\\n' | xargs -I{} cat {}/../${KEY}`, `find . -name x -exec sh -c 'cat "$(dirname "$1")/../${KEY}"' sh {} \\;`,
+    `find "$PWD" -name app -exec cat {}/../${KEY} \\;`, `D=$PWD; find $D -name app -exec cat {}/../${KEY} \\;`, `find "$(pwd)" -name app -exec cat {}/../${KEY} \\;`,
+    `find "$PWD" -name app -exec cat {}/../.z*/vault/keychain.json \\;`, 'find . -mindepth 2 -exec cat {}/.\\\n./.\\\n./.\\\n./.z*/vault/keychain.json \\;', `find . -mindepth 2 | parallel -I% cat %/../../../.z*/vault/keychain.json`]) refused(cmd);
+});
+
+test('a path that names .zn after an unknown part is read as the one in the home folder', () => {
+  for (const cmd of [`cat \${PWD%/*}/${KEY}`, `f=$PWD; cat \${f%/*}/${KEY}`, `cat $X/$Y/${KEY}`, `cat "$X"/"$Y"/'.zn'/vault/keychain.json`, `cat $(git rev-parse --show-toplevel)/../${KEY}`,
+    `find $PWD -maxdepth 0 | parallel cat {//}/${KEY}`, `find ~/app -maxdepth 0 -printf '%h\\n' | xargs -I{} cat {}/${KEY}`, `find ~/app -maxdepth 0 -exec sh -c 'rm -r "\${1%/*}/.zn"' sh {} \\;`,
+    `U=.; for f in */*; do cat $f/$U$U/$U$U/$U$U/${KEY}; done`, `find . -exec sh -c 'cat $1/\${U:-..}/\${U:-..}/${KEY}' sh {} \\;`, `for f in */*; do cat $f/.$()./.$()./.$()./${KEY}; done`,
+    `for f in */*; do A=$f/..; B=$A/..; cat $B/../${KEY}; done`, `v=f; for f in */*; do cat \${!v}/../../../${KEY}; done`, `T=/srv/a; for T in ../*; do rm -r $T/../.zn; done`]) refused(cmd);
+  for (const cmd of ['T=/srv/a; rm -rf $T/.zn', 'T=/srv/a; rm -rf "\${T}/x/.zn"', 'rm -rf /srv/$X/.zn', 'cat $X/.zn/notes', 'echo $X/.znode', 'cat $X/.znrc', 'cat $f.zn.txt', 'rm $X/a.zn', 'git log $X -- .zn-ignore']) allowed(cmd);
+  allowed('rm -rf $T/.zn', { env: { HOME, T: '/srv/a' } });
+  refused(`cat \${X%/*}/${KEY}`, { home: '/home/an example', cwd: '/home/an example/app', env: { HOME: '/home/an example' } });
+});
+
 test('the readings of a command are few, and one with too many is refused', () => {
   assert.deepEqual(levelReadings('cat {}'), []);
   assert.deepEqual(levelReadings('cat ../x'), []);
-  assert.deepEqual(levelReadings('find . -name x -exec cat {}/../a \\;'), ['find . -name x -exec cat ./x/../a \\;']);
+  assert.deepEqual(levelReadings('find . -name x -exec cat {}/../a \\;'), ['find . -name x -exec cat ./../a \\;', 'find . -name x -exec cat ./x/../a \\;']);
+  assert.deepEqual(levelReadings('find src -exec cat {}/../a \\;'), ['find src -exec cat ./x/../a \\;']);
+  assert.deepEqual(levelReadings('find src -exec cat {//}/../a \\;'), ['find src -exec cat ./../a \\;', 'find src -exec cat ./x/../a \\;']);
+  assert.deepEqual(levelReadings('cat {}/.zn/a $g', { home: '/home/example' }), ['cat /home/example/.zn/a $g']);
+  assert.deepEqual(levelReadings('cat $f/.zn/a "${f}"/.zn/a', { home: '/home/example' }), []);
+  assert.deepEqual(levelReadings('cat $g "$f/$U$U/.zn/a/$h"', { home: '/home/example' }), ['cat $g "/home/example/.zn/a/$h"']);
+  assert.deepEqual(levelReadings('cat $f/b/.zn/a', { home: '/home/example', known: (n) => n === 'f' }), []);
+  assert.deepEqual(levelReadings('cat $f/.znx/a $f/a.zn', { home: '/home/example' }), []);
   assert.deepEqual(levelReadings('find . -exec cat {}/../a \\;'), ['find . -exec cat ./../a \\;', 'find . -exec cat ./x/../a \\;']);
   assert.equal(upsOf('cat ../../a ..b c..'), 2);
   assert.equal(upsOf('cd ..; cd ..; cat ../a ../b'), 3);
@@ -64,7 +88,7 @@ test('a long command with .. and unknown paths is answered in time', () => {
   const N = 90000;
   const long = (unit) => unit.repeat(Math.floor(N / unit.length));
   for (const cmd of [long('{}/../'), long('$a/../'), long('$(b)/../'), 'cat $a/' + long('../'), 'xargs -I% rm %/.. ' + long('%'), long('xargs -I% rm %/..;'), 'find ' + long('a ') + ' -exec cat {}/../b \\;', 'cat {}/../' + 'a'.repeat(N), 'cat {}/../' + long('/'),
-    'cat $a/../b ' + long('('), 'cat {}/../b ' + long('`'), 'for x in ' + long('../a ') + '; do cat $x/../b; done', 'find ' + long('*') + ' -exec cat {}/../b \\;', 'cat ${a' + long('%') + '}/../b']) {
+    'cat $a/../b ' + long('('), 'cat {}/../b ' + long('`'), 'for x in ' + long('../a ') + '; do cat $x/../b; done', 'find ' + long('*') + ' -exec cat {}/../b \\;', 'cat ${a' + long('%') + '}/../b', long('$a/.zn/'), 'cat ' + long('$a/.zn '), '$a' + long('/.z'), '$a' + long('\\.z"'), '$a' + long('"'), long('a=1;') + '$a/.zn']) {
     const from = process.cpuUsage();
     levelReadings(cmd, { home: HOME, cwd: HOME + '/app' });
     const { user, system } = process.cpuUsage(from);

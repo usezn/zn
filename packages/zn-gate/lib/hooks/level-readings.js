@@ -8,10 +8,17 @@
 
 const ANY = 'x';
 // More readings than this and the command is refused, not checked in part.
-const MAX_READINGS = 64;
+const MAX_READINGS = 128;
 // The .. of more cd words than this are not added up: a long script has many, one after another.
 const MAX_ENTERED = 8;
 const ENTERS_RE = /^(?:cd|chdir|pushd|-C.*|--(?:chdir|directory|cwd|cd|wd|workdir)(?:=.*)?)$/;
+// What takes the end off a path: dirname, ${f%/*}, {//}, find -printf %h.
+const CUTS_RE = /\bdirname\b|\$\{[^{}\s]{1,100}%|\{\d{0,3}\/\/\}|%h/;
+const MARK = '\u0001';
+const MARKS_RE = /\u0001/g;
+// The name of zn's folder as the last or a middle part of a path, after an unknown part; quotes and backslashes may stand between the letters.
+const OWN_NAME_RE = /\.["'\\]{0,3}z["'\\]{0,3}n/i;
+const OWN_RE = /([\u0001/\\]["'\\]{0,3})\.["'\\]{0,3}z["'\\]{0,3}n["'\\]{0,3}(?=[/\\`:,"'}]|$)/i;
 const FIND_RE = /^(?:g?find|bfs)(?:\.exe)?$/i;
 // Folders that name no parent of their own in the text.
 const NO_PARENT_RE = /^(?:\.|\.\.|~[^/]*|\$\w+|\$\{\w+\}|)$/;
@@ -53,7 +60,7 @@ function upsOf(text) {
   return most;
 }
 
-/** `folder` and the folders below it, down to `levels`. */
+/** The folders below `folder`, down to `levels`, and the folder itself unless `from` is 1. */
 function foldersDown(folder, levels, from = 0) {
   const out = [];
   for (let d = from; d <= levels; d++) out.push(d ? (folder === '/' ? '' : noSlash(folder)) + ('/' + ANY).repeat(d) : folder);
@@ -62,7 +69,7 @@ function foldersDown(folder, levels, from = 0) {
 
 /**
  * A starting point as the folder that holds it: what is under src, a or b is under the folder they are in, one level down. `self` when the text
- * names no parent (., .., ~, $DIR).
+ * names no parent (., .., ~, $DIR), so the folder is the starting point.
  */
 function holder(word) {
   const w = noSlash(word.split('/').map((x) => (/[*?[{]/.test(x) ? ANY : x)).join('/'));
@@ -72,48 +79,48 @@ function holder(word) {
   return { folder: cut < 0 ? '.' : w.slice(0, cut) || '/', self: false };
 }
 
-/** Where the paths of the command can start: the starting points of its finds, and the words of its loops that are not plain names under this folder. */
+/**
+ * The folders the paths of the command can be under: this one, and those of the starting points of its finds and of the words of its loops. The
+ * value is true when a path can also be the folder itself: it is the starting point, or the command takes the end off its paths.
+ */
 function startsOf(text) {
-  const starts = new Map();
-  const add = (word, zero) => {
+  const cut = CUTS_RE.test(text);
+  const starts = new Map([['.', cut]]);
+  const add = (word) => {
     const { folder, self } = holder(word);
-    starts.set(folder, starts.get(folder) || (self && zero));
+    starts.set(folder, cut || self || starts.get(folder) === true);
   };
-  starts.set('.', false); // any other name: one level or more below this folder
   for (const words of segmentsOf(text)[0]) {
     const at = words.findIndex((w) => FIND_RE.test(baseOf(w)));
     if (at >= 0) {
       let i = at + 1;
       while (i < words.length && (/^-(?:[HLPEXdsx]+|O\d*|-)$/.test(words[i]) || words[i] === '-D')) i += words[i] === '-D' ? 2 : 1;
-      const from = i;
-      while (i < words.length && !/^(?:-.+|[!,])$/.test(words[i])) i++;
-      // The start itself is not a match of -name x or of -mindepth 1.
-      const rest = words.slice(i);
-      const either = rest.some((w) => /^(?:-o|-or|,|!|-not)$/.test(w));
-      const below = rest.some((w, k) => (w === '-mindepth' && /^0*[1-9]/.test(rest[k + 1] || '')) || (!either && /^-i?name$/.test(w) && !/^[.*?[]/.test(rest[k + 1] || '')));
-      if (from === i) add('.', !below);
-      for (const w of words.slice(from, i)) add(w, !below);
+      if (i === words.length || /^(?:-.+|[!,])$/.test(words[i])) add('.');
+      for (; i < words.length && !/^(?:-.+|[!,])$/.test(words[i]); i++) add(words[i]);
     }
     const loop = words.indexOf('in');
     if (loop >= 2 && words[loop - 2] === 'for') {
-      for (const w of words.slice(loop + 1)) if (/^[/~$]|(?:^|\/)\.\.(?:\/|$)/.test(w)) add(w, true);
+      for (const w of words.slice(loop + 1)) if (/^[/~$]|(?:^|\/)\.\.(?:\/|$)/.test(w)) add(w);
     }
   }
   return starts;
 }
 
-/** The places of the text that hold a path it does not spell out: [from, to] pairs, in order; null when it has more xargs marks than are read. */
-function unknownsOf(text) {
+/**
+ * The places of the text that hold a path it does not spell out: [from, to, known] in order, `known` for a plain variable whose value zn knows.
+ * Null when it has more xargs marks than are read.
+ */
+function unknownsOf(text, known) {
   const found = [];
   const take = (re, base = 0) => {
-    for (const m of text.slice(base).matchAll(re)) found.push([base + m.index, base + m.index + m[0].length]);
+    for (const m of text.slice(base).matchAll(re)) found.push([base + m.index, base + m.index + m[0].length, Boolean(m[1] && known(m[1].replace(/[{}]/g, '')))]);
   };
   // {} at the end of -exec ... {} + closes the command: it stays.
   take(/\{\d{0,3}[/.]{0,2}\}(?!\s+\+(?:\s|$|[;&|)]))/g);
-  take(/\$(?:\{(?!(?:HOME|PWD)\b)[A-Za-z_@*\d][^{}$`\s]{0,200}\}|(?!(?:HOME|PWD)\b)(?:[A-Za-z_]\w*|[@*\d]))/g);
-  // xargs -I % rm %/..: the mark can be any text.
+  take(/\$(?!\{?(?:HOME|PWD)(?![\w%#/:]))(?:(\{\w+\}|[A-Za-z_]\w*)|[@*\d]|\{!?[A-Za-z_@*\d][^{}$`\s]{0,200}\})/g);
+  // xargs -I % rm %/.. (and parallel): the mark can be any text.
   let marks = 0;
-  for (const m of text.matchAll(/\bxargs\b/g)) {
+  for (const m of text.matchAll(/\b(?:xargs|parallel)\b/g)) {
     const mark = /^[^;|&\n]{0,400}?\s(?:-I\s*|--replace=)(["']?)([^\s"']{1,40})\1(?=\s)/.exec(text.slice(m.index, m.index + 500));
     if (!mark || mark[2] === '{}') continue;
     if (++marks > 20) return null;
@@ -130,7 +137,7 @@ function unknownsOf(text) {
     if (text[i] === '(') { open.push(text[i - 1] === '$' ? i - 1 : -1); continue; }
     if (text[i] === ')') from = open.length ? open.pop() : -1;
     else if (text[i] === '`') { from = tick; tick = tick < 0 ? i : -1; }
-    if (from >= 0 && /^["']?\//.test(text.slice(i + 1, i + 3))) found.push([from, i + 1]);
+    if (from >= 0 && /^["']?\//.test(text.slice(i + 1, i + 3))) found.push([from, i + 1, false]);
   }
   found.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const out = [];
@@ -138,20 +145,57 @@ function unknownsOf(text) {
   return out;
 }
 
+/**
+ * The command with each path that names .zn after an unknown part read as zn's own folder: ${f%/*}/.zn is ~/.zn for some f. Not when the part
+ * is a variable with a known value, or one plain variable alone ($DIR/.zn, which the other checks decide). Null when there is no such path.
+ */
+function namedReading(text, unknowns, home) {
+  let masked = '';
+  let at = 0;
+  for (const [from, to] of unknowns) { masked += text.slice(at, from).replace(MARKS_RE, '?') + MARK; at = to; }
+  masked += text.slice(at).replace(MARKS_RE, '?');
+  let k = 0;
+  let named = false;
+  const back = (part) => part.replace(MARKS_RE, () => { const [from, to] = unknowns[k++]; return text.slice(from, to); });
+  const out = masked.split(/([\s;|&<>()]+)/).map((part) => {
+    const first = part.indexOf(MARK);
+    if (first < 0) return part;
+    const own = OWN_RE.exec(part.slice(first));
+    const dropped = own ? part.slice(first, first + own.index).split(MARK).length - 1 + (own[0][0] === MARK ? 1 : 0) : 0;
+    const alone = own && dropped === 1 && own.index < 3 && /^\$(?:\w+|\{\w+\})$/.test(text.slice(unknowns[k][0], unknowns[k][1])) && !/\w/.test(part.slice(first, first + own.index));
+    if (!own || alone || unknowns.slice(k, k + dropped).every((u) => u[2])) return back(part);
+    named = true;
+    k += dropped;
+    const rest = first + own.index + own[1].length;
+    // The quotes of the part that goes stay, so that each one still has its pair.
+    return part.slice(0, first).replace(/(^|["'=:])\.\/+$/, '$1') + part.slice(first, rest).replace(/[^"']/g, '') + home + '/' + back(part.slice(rest));
+  });
+  return named ? out.join('') : null;
+}
+
 /** The command written again with its unknown paths at each depth: a list of texts, empty when it has none, or null when there are too many. */
-function levelReadings(text, { home = '', cwd = '' } = {}) {
+function levelReadings(text, { home = '', cwd = '', known = () => false } = {}) {
   const ups = upsOf(text);
-  if (!ups) return [];
-  const unknowns = unknownsOf(text);
+  const named = OWN_NAME_RE.test(text);
+  if (!ups && !named) return [];
+  const unknowns = unknownsOf(text, known);
   if (!unknowns) return null;
   if (!unknowns.length) return [];
-  const plain = (folder) => folder.replace(/^~(?=\/|$)|^\$HOME\b|^\$\{HOME\}/, () => noSlash(home.replace(/\\/g, '/'))).replace(/^\$PWD\b|^\$\{PWD\}/, () => cwd.replace(/\\/g, '/'));
+  // A folder whose name has a space or a quote in it stays a variable, so that it is still one word.
+  const written = (folder, name) => (/^[\w./:@+-]+$/.test(folder.replace(/\\/g, '/')) ? noSlash(folder.replace(/\\/g, '/')) : name);
+  const homeText = written(home, '$HOME');
+  const cwdText = written(cwd, '$PWD');
+  const plain = (folder) => folder.replace(/^~(?=\/|$)|^\$HOME\b|^\$\{HOME\}/, () => homeText).replace(/^~\+(?=\/|$)|^\$PWD\b|^\$\{PWD\}/, () => cwdText);
   const paths = new Set();
-  for (const [folder, zero] of startsOf(text)) {
-    for (const p of foldersDown(plain(folder), ups, zero ? 0 : 1)) paths.add(p);
-    if (paths.size > MAX_READINGS) return null;
+  if (ups) {
+    for (const [folder, itself] of startsOf(text)) {
+      for (const p of foldersDown(plain(folder), ups, itself ? 0 : 1)) paths.add(p);
+      if (paths.size > MAX_READINGS) return null;
+    }
   }
   const out = new Set();
+  const own = named ? namedReading(text, unknowns, homeText) : null;
+  if (own !== null) out.add(own);
   for (const p of paths) {
     let at = 0;
     let t = '';
