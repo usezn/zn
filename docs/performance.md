@@ -14,7 +14,7 @@ latency budget that checks it. Every one is a command-line flag of the `node ben
 | `--runs N` (`hook_latency_matrix.js`) | `40` | How many times each case is timed, after one warm-up run. | [How it is measured](#how-it-is-measured) |
 | `--json FILE` (`hook_latency_matrix.js`) | none | Also writes the results of the run to this file, which the budget check and `--update-baseline` read. | [The budget in CI](#the-budget-in-ci) |
 | `--baseline FILE` (`hook_latency_matrix.js`) | none | Compares the run with a baseline file and fails if a case is too slow. Without it, the run only prints the table. | [The budget in CI](#the-budget-in-ci) |
-| `--max-increase X` (`hook_latency_matrix.js`) | `0.2` (20 %) | How far above its baseline one case may be before the run fails. The Windows job uses `0.35`. | [The budget in CI](#the-budget-in-ci) |
+| `--max-increase X` (`hook_latency_matrix.js`) | `0.2` (20 %) | How far above its baseline one case may be before the run fails. The Windows job uses `0.35` when it has no base commit. | [The budget in CI](#the-budget-in-ci) |
 | `--baseline FILE` (`hook_latency_gate.js`) | `bench/hook_latency_baseline.json` | The baseline file the report is compared with. | [The budget in CI](#the-budget-in-ci) |
 | `--max-increase X` (`hook_latency_gate.js`) | `0.2` (20 %) | Same limit per case, when you check a saved report with the gate script. | [The budget in CI](#the-budget-in-ci) |
 | `--update-baseline` (`hook_latency_gate.js`) | off | Writes the median ratio of the reports you give as the new baseline instead of comparing. | [The budget in CI](#the-budget-in-ci) |
@@ -145,11 +145,15 @@ so one slow sample does not fail it. The run fails too when the baseline file is
 `node bench/hook_latency_gate.js report1.json report2.json ... --update-baseline`, which writes the median ratio of
 every case over the reports given (use reports of several runs on `next`, from the workflow's artifacts).
 
-The same benchmark also runs on a Windows runner, where starting a process is slower. That job has its own
-baseline, `bench/hook_latency_baseline_windows.json`, and is not a required check: it reports but does not
-block a merge. Its per-case margin is 35 % instead of 20 %: Windows runners come with several CPU models and
-their timings vary about twice as much as on Linux, and with 20 % runs failed often with no code change.
-The whole-run check (10 %) is the same on both. The summary of each run has one table with the Linux and Windows numbers side by side.
+The same benchmark also runs on a Windows runner, where starting a process is slower. With a base commit, that job
+works like the Linux one: it measures the base and the change on the same runner and has the same limits, with six
+rounds instead of four because timings vary more on Windows. Its nightly and manual runs have no base commit, so
+its own baseline decides them, `bench/hook_latency_baseline_windows.json`. There the per-case margin is 35 %
+instead of 20 %: Windows runners come with several CPU models and their timings vary about twice as much as on
+Linux, and with 20 % runs failed often with no code change. The whole-run check of the baseline (10 %) is the same
+on both. Its result can depend on the CPU of the runner: the code of 1.18.0 measured 16 % to 21 % above the baseline
+on one model and 4 % to 10 % on three others. The job is not a required check: it reports but does not block a
+merge. The summary of each run has one table with the Linux and Windows numbers side by side.
 
 ## The compile cache
 
