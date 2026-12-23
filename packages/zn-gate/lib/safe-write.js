@@ -77,9 +77,10 @@ function renameOver(tmp, file) {
 
 /* The part of a temporary name that keeps two writes apart, next to the process id: the clock in nanoseconds. Nothing rests on it being
  * hard to guess: the file is created exclusively and no link is followed, so a name that is already taken ends in an error. That is why
- * it does not load crypto, which costs every hook call that saves its statistics more time than the write itself. */
+ * it does not load crypto, which costs every hook call that saves its statistics more time than the write itself.
+ * In hexadecimal: shownPath in errors.js reads the name of the file back from it. */
 function tmpId() {
-  return process.hrtime.bigint().toString(36);
+  return process.hrtime.bigint().toString(16);
 }
 
 /**
