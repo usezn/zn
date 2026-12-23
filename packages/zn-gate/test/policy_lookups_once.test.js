@@ -44,7 +44,7 @@ test('a command that is read at every depth asks the disk once for each path', (
   }
 });
 
-test('the next command asks the disk again: a link made in between is followed', { skip: process.platform === 'win32' && 'making a link needs a privilege on Windows' }, (t) => {
+test('the next command asks the disk again: a link made in between is followed', (t) => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-lookups-')));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.mkdirSync(path.join(home, 'app'));
@@ -52,7 +52,8 @@ test('the next command asks the disk again: a link made in between is followed',
   fs.writeFileSync(path.join(home, '.aws', 'credentials'), 'x');
   const o = { home, cwd: path.join(home, 'app'), env: { HOME: home } };
   assert.strictEqual(policy.bashDenial('cat notes/credentials', o), null);
-  fs.symlinkSync(path.join(home, '.aws'), path.join(home, 'app', 'notes'));
+  // A junction on Windows, which needs no privilege; elsewhere the type is ignored.
+  fs.symlinkSync(path.join(home, '.aws'), path.join(home, 'app', 'notes'), 'junction');
   assert.match(policy.bashDenial('cat notes/credentials', o) || '', /credential/i);
   fs.unlinkSync(path.join(home, 'app', 'notes'));
   assert.strictEqual(policy.bashDenial('cat notes/credentials', o), null);
