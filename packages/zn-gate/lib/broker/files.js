@@ -60,6 +60,39 @@ function gitStatusOf(file) {
   return 'unknown';
 }
 
+// What the disk answered during the check of one command (withLookups). Null outside of one: every call then asks the disk.
+let lookups = null;
+
+/**
+ * Run `check` (synchronous) asking the disk once for each path. A command with {} or $f and .. is read again at every depth, and
+ * each reading names the same few folders: without this, one harmless find made over a thousand lookups, which took seconds where
+ * a lookup is slow (a network home folder, /home on macOS). Nothing is kept for the next command.
+ */
+function withLookups(check) {
+  if (lookups) return check();
+  lookups = { exists: new Map(), real: new Map() };
+  try { return check(); } finally { lookups = null; }
+}
+
+/** fs.existsSync, asked once per path during a check. */
+function exists(p) {
+  if (!lookups) return fs.existsSync(p);
+  let found = lookups.exists.get(p);
+  if (found === undefined) lookups.exists.set(p, found = fs.existsSync(p));
+  return found;
+}
+
+/** `realpath(p)`, or null when it fails, asked once per path and resolver during a check. */
+function realOf(p, realpath) {
+  const ask = () => { try { return realpath(p); } catch (_) { return null; } };
+  if (!lookups) return ask();
+  let known = lookups.real.get(realpath);
+  if (!known) lookups.real.set(realpath, known = new Map());
+  let real = known.get(p);
+  if (real === undefined) known.set(p, real = ask());
+  return real;
+}
+
 /**
  * The path a file has, or would have once created: the nearest existing
  * ancestor with its symlinks resolved, then the rest of the path as typed.
@@ -75,16 +108,12 @@ function resolveTarget(file, realpath) {
   let i = 0;
   while (i < parts.length) {
     const next = path.join(cur, parts[i]);
-    if (!fs.existsSync(next)) break;
+    if (!exists(next)) break;
     cur = next;
     i++;
   }
-  try {
-    const real = realpath(cur);
-    return path.join(real, ...parts.slice(i));
-  } catch (_) {
-    return abs;
-  }
+  const real = realOf(cur, realpath);
+  return real === null ? abs : path.join(real, ...parts.slice(i));
 }
 
 function realTargetOf(file) {
@@ -128,4 +157,4 @@ function writeFileAtomic(file, data, mode = 0o600) {
   }
 }
 
-module.exports = { gitStatusOf, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };
+module.exports = { exists, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };

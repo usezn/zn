@@ -12,7 +12,7 @@
 module.exports = (function policyPaths(deps) {
   const {
     fs, os, path, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, OPAQUE_WRITE, PRELOAD_WRITE_NAMES,
-    targetsOf, znCommand, normalizeWin32Spelling,
+    exists, targetsOf, znCommand, normalizeWin32Spelling,
   } = deps;
 
 /* ------------------------------ paths ------------------------------ */
@@ -319,7 +319,7 @@ function credentialEnvPaths(env, home, cwd) {
 function projectRootOf(cwd) {
   let cur = path.resolve(cwd);
   for (;;) {
-    if (fs.existsSync(path.join(cur, '.git'))) return cur;
+    if (exists(path.join(cur, '.git'))) return cur;
     const parent = path.dirname(cur);
     if (parent === cur) return path.resolve(cwd);
     cur = parent;

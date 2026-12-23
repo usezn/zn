@@ -14,7 +14,7 @@ const findReach = () => require('./find-reach'); // loaded only for a command th
 // In parentheses, so Node.js compiles it with the file and the compile cache keeps it.
 module.exports = (function policyCommands(deps) {
   const {
-    fs, os, path, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
+    fs, os, path, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
     expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf,
     expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings,
     bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
@@ -974,6 +974,10 @@ function keychainQuery(cmd, env) {
  * an agent memory or instruction file leaves the notice from instructionWriteNotice in `opts.instructionNotice.hit`.
  */
 function bashDenial(cmd, opts = {}) {
+  return withLookups(() => bashDenialNow(cmd, opts));
+}
+
+function bashDenialNow(cmd, opts) {
   let found = bashDenialOf(cmd, opts) || levelDenial(cmd, opts);
   // A substitution zn cannot work out is judged last, so a command that is refused for another reason keeps that message.
   if (!found && /\$\(|`/.test(String(cmd || ''))) {

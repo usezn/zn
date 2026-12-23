@@ -1,0 +1,80 @@
+'use strict';
+
+// One check of a command asks the disk once for each path. A command with {} or $f and .. is read again at every depth, and each reading
+// names the same folders. Asked every time, one harmless find made over a thousand lookups, and where a lookup is slow (a
+// network home folder, /home on macOS) the check ran out of time and refused it. The commands are given as text; nothing is run.
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const files = require('../lib/broker/files');
+const policy = require('../lib/hooks/policy');
+
+const HOME = path.resolve('/home/example');
+const opts = { home: HOME, cwd: path.join(HOME, 'app'), env: { HOME } };
+const LEVELS = [
+  'find . -name x -execdir node ../../run.js {} \\;',
+  'find . -name x -execdir cp {} ../backup/ \\;',
+  "find a b c d e f g h i j -name '*.js' -execdir cat ../LICENSE \\;",
+  'find /home/deploy -name x -execdir node ../../run.js {} \\;',
+  'for d in */*; do ls $d/../..; done',
+];
+
+/** How many times fn asks the disk about each path. */
+function lookupsOf(fn) {
+  const saved = { existsSync: fs.existsSync, realpathSync: fs.realpathSync };
+  const asked = new Map();
+  const count = (name, f) => function (p, ...rest) { const k = name + ' ' + p; asked.set(k, (asked.get(k) || 0) + 1); return f.call(fs, p, ...rest); };
+  fs.existsSync = count('exists', saved.existsSync);
+  fs.realpathSync = Object.assign(count('realpath', saved.realpathSync), { native: saved.realpathSync.native });
+  try { fn(); } finally { Object.assign(fs, saved); }
+  return asked;
+}
+
+test('a command that is read at every depth asks the disk once for each path', () => {
+  policy.bashDenial('ls', opts);
+  for (const cmd of LEVELS) {
+    const asked = lookupsOf(() => policy.bashDenial(cmd, opts));
+    const again = [...asked].filter(([k, n]) => n > 1 && k.startsWith('exists '));
+    assert.deepStrictEqual(again, [], cmd);
+    const total = [...asked.values()].reduce((a, b) => a + b, 0);
+    assert.ok(total < 200, cmd + ': ' + total + ' lookups');
+  }
+});
+
+test('the next command asks the disk again: a link made in between is followed', { skip: process.platform === 'win32' && 'making a link needs a privilege on Windows' }, (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-lookups-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, 'app'));
+  fs.mkdirSync(path.join(home, '.aws'));
+  fs.writeFileSync(path.join(home, '.aws', 'credentials'), 'x');
+  const o = { home, cwd: path.join(home, 'app'), env: { HOME: home } };
+  assert.strictEqual(policy.bashDenial('cat notes/credentials', o), null);
+  fs.symlinkSync(path.join(home, '.aws'), path.join(home, 'app', 'notes'));
+  assert.match(policy.bashDenial('cat notes/credentials', o) || '', /credential/i);
+  fs.unlinkSync(path.join(home, 'app', 'notes'));
+  assert.strictEqual(policy.bashDenial('cat notes/credentials', o), null);
+});
+
+test('what was looked up is dropped when a check ends, also with an error, and is kept inside it', () => {
+  const p = path.join(HOME, 'never-there', 'a');
+  const twice = () => { files.realTargetOf(p); files.realTargetOf(p); };
+  const times = (asked) => Math.max(...asked.values());
+  assert.strictEqual(times(lookupsOf(twice)), 2, 'outside a check nothing is kept');
+  assert.strictEqual(times(lookupsOf(() => files.withLookups(twice))), 1);
+  assert.strictEqual(times(lookupsOf(() => files.withLookups(() => { files.withLookups(twice); twice(); }))), 1, 'a check inside a check shares it');
+  assert.throws(() => files.withLookups(() => { throw new Error('stopped'); }), /stopped/);
+  assert.strictEqual(times(lookupsOf(twice)), 2, 'nothing is left after an error');
+});
+
+test('a realpath that fails gives the path as written, and each resolver keeps its own answers', () => {
+  const p = path.join(HOME, 'never-there', 'a');
+  const fails = () => { throw new Error('no'); };
+  files.withLookups(() => {
+    assert.strictEqual(files.nativeTargetOf(p, { platform: 'win32', realpath: fails }), p);
+    assert.strictEqual(files.nativeTargetOf(p, { platform: 'win32', realpath: fails }), p);
+    assert.notStrictEqual(files.nativeTargetOf(p, { platform: 'win32', realpath: () => path.resolve('/elsewhere') }), p);
+  });
+});
