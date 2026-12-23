@@ -106,22 +106,33 @@ function startsOf(text) {
   return starts;
 }
 
+// The command changes its working folder, so $PWD, $OLDPWD and ~- are not the ones it started with.
+const MOVES_RE = /(?:^|[\s;|&({"'])(?:cd|pushd|popd)(?![\w./=:-])/;
+// $1 has a value: sh -c '...' sh ARG, set -- ARG, a function.
+const ARGS_RE = /\b[a-z]{0,4}sh\s(?:[^;|&\n]{0,200}\s)?-\w{0,9}c\b|\bset\s+(?:--|[^-+\s;|&])|\w\s*\(\)|\bfunction\s/;
+
 /**
  * The places of the text that hold a path it does not spell out: [from, to, known, filled] in order, `known` for a plain variable whose value zn
  * knows and `filled` for one that the command itself gives a value zn does not know (D=$(dirname $PWD), a loop, read).
- * Null when it has more xargs marks than are read.
+ * `named` when the text names .zn: then $PWD after a cd, $1 with a value and ~user are read too. Null when it has more xargs marks than are read.
  */
-function unknownsOf(text, known, filled) {
+function unknownsOf(text, known, filled, named) {
   const found = [];
+  const moves = named && MOVES_RE.test(text);
+  const args = named && ARGS_RE.test(text);
   const take = (re, base = 0) => {
     for (const m of text.slice(base).matchAll(re)) {
       const name = m[1] && m[1].replace(/[{}]/g, '');
-      found.push([base + m.index, base + m.index + m[0].length, Boolean(name && known(name)), Boolean(name && filled(name))]);
+      const old = moves && (name === 'OLDPWD' || name === 'PWD');
+      const given = old || (/^\$\{?\d/.test(m[0]) ? args : Boolean(name && filled(name)));
+      found.push([base + m.index, base + m.index + m[0].length, Boolean(name && !old && known(name)), given]);
     }
   };
   // {} at the end of -exec ... {} + closes the command: it stays.
   take(/\{\d{0,3}[/.]{0,2}\}(?!\s+\+(?:\s|$|[;&|)]))/g);
   take(/\$(?!\{?(?:HOME|PWD)(?![\w%#/:]))(?:(\{\w+\}|[A-Za-z_]\w*)|[@*\d]|\{!?[A-Za-z_@*\d][^{}$`\s]{0,200}\})/g);
+  if (moves) take(/\$(PWD\b|\{PWD\})|~-\d{0,3}(?=\/)/g);
+  if (named) take(/(?<![\w"'/.~$-])~[A-Za-z_][\w.-]{0,60}(?=\/)/g);
   // xargs -I % rm %/.. (and parallel): the mark can be any text.
   let marks = 0;
   for (const m of text.matchAll(/\b(?:xargs|parallel)\b/g)) {
@@ -183,7 +194,7 @@ function levelReadings(text, { home = '', cwd = '', known = () => false, filled 
   const ups = upsOf(text);
   const named = OWN_NAME_RE.test(text);
   if (!ups && !named) return [];
-  const unknowns = unknownsOf(text, known, filled);
+  const unknowns = unknownsOf(text, known, filled, named);
   if (!unknowns) return null;
   if (!unknowns.length) return [];
   // A folder whose name has a space or a quote in it stays a variable, so that it is still one word.
@@ -211,4 +222,4 @@ function levelReadings(text, { home = '', cwd = '', known = () => false, filled 
   return [...out];
 }
 
-module.exports = { levelReadings, upsOf, foldersDown, holder, MAX_READINGS };
+module.exports = { levelReadings, upsOf, foldersDown, holder, MAX_READINGS, MOVES_RE };

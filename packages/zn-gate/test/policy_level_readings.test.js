@@ -64,6 +64,13 @@ test('a path that names .zn after an unknown part is read as the one in the home
   refused(`cat \${X%/*}/${KEY}`, { home: '/home/an example', cwd: '/home/an example/app', env: { HOME: '/home/an example' } });
 });
 
+test('.zn after the working folder of a cd, an argument or the folder of a user is the one in the home folder', () => {
+  for (const cmd of ['cd .. && rm -r $PWD/.zn', `cd .. && cat "$PWD"/${KEY}`, `cd ..; A=$PWD; cd -; cat $A/${KEY}`, `cd ~ && cd app && cat $OLDPWD/${KEY}`, `cd ~ && cd app && cat ~-/${KEY}`, `(cd .. && cat \${PWD}/${KEY})`,
+    "sh -c 'rm -r $1/.zn' sh $HOME", `sh -c 'cat $1/${KEY}' sh $HOME`, `bash -ec 'cat "$0"/${KEY}' ~`, `set -- $HOME; cat $1/${KEY}`, `f() { cat \${1}/${KEY}; }; f ~`, `cat ~example/${KEY}`]) refused(cmd);
+  for (const cmd of ['cat $1/.zn/x', 'cat $PWD/.zn/notes', 'cat $OLDPWD/.zn/x', 'cd src && ls $PWD/.znrc', 'cd .. && ls $PWD/app/src', 'cd .. && rm -r $PWD/app/build', "sh -c 'cat $1/package.json' sh app", 'ls ~example/app', 'echo a~b/.zn/x',
+    'git log ~-/x', 'cd app/.zn-files && ls $PWD']) allowed(cmd);
+});
+
 test('the readings of a command are few, and one with too many is refused', () => {
   assert.deepEqual(levelReadings('cat {}'), []);
   assert.deepEqual(levelReadings('cat ../x'), []);
