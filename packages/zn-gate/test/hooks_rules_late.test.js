@@ -38,7 +38,8 @@ test('a tool result with nothing to hide loads neither the rules nor crypto', (t
   const { r, files, builtins } = loadedBy(t, 'claude-code', POST);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(files.filter((f) => /^hooks\/policy|^destructive/.test(f)), []);
-  assert.deepEqual(builtins.filter((m) => m === 'NativeModule crypto'), []);
+  // On Windows the vault listens on a pipe whose name is a hash of the home folder, so asking it for the team settings loads crypto there.
+  if (process.platform !== 'win32') assert.deepEqual(builtins.filter((m) => m === 'NativeModule crypto'), []);
 });
 
 test('an ordinary command loads the rules and none of the modules that only some calls need', (t) => {
