@@ -69,7 +69,9 @@ function secretSpans(text) {
   const e = engine();
   if (!e || !text) return [];
   try {
-    return e.scan(text, { exact: false, pii: false });
+    // cutAtEscape: a span of the view without escapes ends at an escape run before a secret name, which the
+    // name-based rules below then mask with that name.
+    return e.scan(text, { exact: false, pii: false, cutAtEscape: true });
   } catch (_) {
     return [];
   }
@@ -77,15 +79,46 @@ function secretSpans(text) {
 
 /** Text with every detected secret replaced by [REDACTED:<TYPE>]. */
 function redact(text) {
-  let s = String(text == null ? '' : text);
-  const spans = secretSpans(s).sort((a, b) => b.start - a.start);
-  for (const sp of spans) s = s.slice(0, sp.start) + '[REDACTED:' + sp.type + ']' + s.slice(sp.end);
-  try { s = rules().redactSecrets(s).sanitized; } catch (_) { /* keep scrubber result */ }
+  const s = String(text == null ? '' : text);
+  // Each step records the original range of what it writes, so a text with terminal escape sequences is redacted
+  // as before they were read and with them, and the masked spans of both are united: never less than before.
+  return rules().runChain(redactChain, s).sanitized;
+}
+
+// A String.replace step on a tracked text: same matches and replacements, recorded as edits.
+function replaceTracked(st, re, fn) {
+  const edits = [];
+  st.text.replace(re, (...args) => {
+    const m = args[0];
+    const named = typeof args[args.length - 1] === 'object';
+    const offset = args[args.length - (named ? 3 : 2)];
+    const out = fn(...args);
+    if (out !== m) edits.push({ start: offset, end: offset + m.length, text: out });
+    return out;
+  });
+  return rules().applyEdits(st, edits);
+}
+
+const URL_USER_RE = /(\b[a-z][a-z0-9+.-]{1,15}:\/\/)[^\s/@'"]{1,256}@/gi;
+const URL_QUERY_RE = /(\b[a-z][a-z0-9+.-]{1,15}:\/\/[^\s?#'"]{1,2048})[?#][^\s'"]{1,4096}/gi;
+
+function redactChain(st) {
+  const R = rules();
+  const edits = [];
+  let last = 0;
+  for (const sp of secretSpans(st.text).sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (sp.start < last) continue;
+    edits.push({ start: sp.start, end: sp.end, text: '[REDACTED:' + sp.type + ']' });
+    last = sp.end;
+  }
+  st = R.applyEdits(st, edits);
+  try { st = R.secretsChain(st); } catch (_) { /* keep scrubber result */ }
   // Credentials in URLs (https://user:pass@host), and their query strings and
   // fragments, which often carry keys (?key=..., #access_token=...).
-  s = s.replace(/(\b[a-z][a-z0-9+.-]{1,15}:\/\/)[^\s/@'"]{1,256}@/gi, '$1[REDACTED]@');
-  s = s.replace(/(\b[a-z][a-z0-9+.-]{1,15}:\/\/[^\s?#'"]{1,2048})[?#][^\s'"]{1,4096}/gi, '$1?[REDACTED]');
-  return redactByContext(s);
+  st = replaceTracked(st, URL_USER_RE, (m, lead) => lead + '[REDACTED]@');
+  st = replaceTracked(st, URL_QUERY_RE, (m, lead) => lead + '?[REDACTED]');
+  for (const re of CONTEXT_RES) st = replaceTracked(st, re, (m, lead, v) => (keepValue(v) ? m : lead + '[REDACTED]'));
+  return st;
 }
 
 // Values in an unknown format, found by what precedes them: a credential flag (--token v, --api-key=v,

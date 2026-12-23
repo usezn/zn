@@ -1,0 +1,16 @@
+{
+  "comment": "Text that was serialised as JSON: a secret that starts a line or follows a tab sits right after the escape (backslash n, backslash t), so the letter of the escape must not stick to it. Fake values only (documented example keys). `secret` must be gone from the redacted text and `keep` must still be there; the Node.js and Python packages read this file.",
+  "cases": [
+    { "name": "aws key after an escaped line break", "input": "{\"text\":\"first line\\nAKIAIOSFODNN7EXAMPLE\\nlast\"}", "secret": "AKIAIOSFODNN7EXAMPLE", "keep": "first line" },
+    { "name": "aws key after an escaped tab", "input": "{\"text\":\"a\\tAKIAIOSFODNN7EXAMPLE\"}", "secret": "AKIAIOSFODNN7EXAMPLE", "keep": "\\t" },
+    { "name": "aws key after an escaped carriage return", "input": "{\"text\":\"a\\r\\nAKIAIOSFODNN7EXAMPLE\"}", "secret": "AKIAIOSFODNN7EXAMPLE", "keep": "\\r\\n" },
+    { "name": "aws key after a unicode-escaped line feed", "input": "{\"text\":\"a\\u000aAKIAIOSFODNN7EXAMPLE\"}", "secret": "AKIAIOSFODNN7EXAMPLE", "keep": "a" },
+    { "name": "github token after an escaped line break", "input": "{\"text\":\"x\\nghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8\"}", "secret": "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", "keep": "x" },
+    { "name": "two keys on consecutive lines", "input": "{\"text\":\"AKIAIOSFODNN7EXAMPLE\\nghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8\"}", "secret": "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", "keep": "text" },
+    { "name": "key nested in an array of an object", "input": "{\"a\":[{\"b\":\"line\\nAKIAIOSFODNN7EXAMPLE\"}]}", "secret": "AKIAIOSFODNN7EXAMPLE", "keep": "line" }
+  ],
+  "negatives": [
+    { "name": "plain text with an escaped line break is untouched", "input": "{\"text\":\"hello\\nworld at example.com\"}" },
+    { "name": "windows path with a backslash and n is untouched", "input": "{\"path\":\"C:\\\\new\\\\notes.txt\"}" }
+  ]
+}

@@ -45,6 +45,10 @@ test('invisibleStats counts exactly what the matching view strips (all of the BM
   for (let cp = 0x20; cp <= 0xFFFF; cp++) {
     if (cp >= 0xD800 && cp <= 0xDFFF) continue;
     if (cp === 0x0A || cp === 0x0D) continue;
+    // Decision: ESC, U+009B and U+009D are skipped here. They are not counted as invisible marks, but they start
+    // a terminal escape sequence (CSI, OSC) that the matching view removes as a whole, with the characters after
+    // them. Their masking is tested in test/redact_ansi*.test.js.
+    if (cp === 0x9B || cp === 0x9D || cp === 0x1B) continue;
     const c = String.fromCodePoint(cp);
     const stats = rules.invisibleStats('a' + c + 'b', 1e9);
     assert.equal(stats.count, strip(cp), hex(cp));
