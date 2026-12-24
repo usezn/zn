@@ -368,12 +368,18 @@ jobs:
   # (ubuntu-latest)" above is a required check and runs plain pytest, so the tracing slowdown and the
   # report upload never delay a merge. Runs on pushes to main and release branches, on the daily schedule and on
   # manual runs (the nightly run on next is one); it is not a required check. Report only, no threshold.
-  python-coverage:
-    name: Python 3.12 coverage report (ubuntu-latest)
+  # Two jobs run half of the test files each, because one job with all of them came too close to its time limit on
+  # a slow machine; python-coverage then joins what they measured into one report.
+  python-coverage-part:
+    name: Python 3.12 coverage run (part ${{ matrix.part }} of 2)
     # Not in pull requests or the merge queue: it is a report, not a required check.
     if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - name: Harden the runner (egress audit)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -394,17 +400,70 @@ jobs:
           # integrations/langchain.py reads about 40 % instead of about 93 %.
           python -m pip install --require-hashes --no-deps -r .github/ci-framework-test-requirements.txt
           python -m pip install --no-deps --no-build-isolation -e packages/zn-gate-py
-      - name: Run pytest (unit + integration) with a coverage report
+      - name: Run half of the test files (unit + integration) with coverage
         env:
           ZN_REQUIRE_FRAMEWORKS: "1"
+          PART: ${{ matrix.part }}
+          COVERAGE_FILE: ${{ runner.temp }}/coverage-data/part-${{ matrix.part }}
+        # Every second file of the sorted list, so a new test file always falls in one of the two parts.
         # One wall-clock test is left out here (tracing slows it past its limit); the required job runs it untraced.
         working-directory: packages/zn-gate-py
         run: |
-          python -m pytest tests/ -v --deselect tests/test_cli.py::TestCliScanCommand::test_many_key_blocks_scan_in_linear_time --cov=zn_gate --cov-report=term --cov-report=xml:"$RUNNER_TEMP/coverage-python.xml" 2>&1 | tee "$RUNNER_TEMP/coverage-python.log"
+          mkdir -p "$RUNNER_TEMP/coverage-data"
+          find tests -name 'test_*.py' | LC_ALL=C sort | awk -v part="$PART" 'NR % 2 == part % 2' > "$RUNNER_TEMP/files.txt"
+          mapfile -t files < "$RUNNER_TEMP/files.txt"
+          echo "${#files[@]} test files in part $PART"
+          test "${#files[@]}" -gt 0
+          python -m pytest "${files[@]}" -v --deselect tests/test_cli.py::TestCliScanCommand::test_many_key_blocks_scan_in_linear_time --cov=zn_gate --cov-report= 2>&1 | tee "$RUNNER_TEMP/coverage-python.log"
+          test -s "$COVERAGE_FILE"
+      - name: Upload what this part measured
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-python-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/coverage-data/part-${{ matrix.part }}
+          if-no-files-found: error
+          retention-days: 1
+
+  python-coverage:
+    name: Python 3.12 coverage report (ubuntu-latest)
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    needs: python-coverage-part
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install coverage
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --requirement .github/pip-bootstrap-requirements.txt
+          python -m pip install --require-hashes -r .github/ci-test-requirements.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-python-part-*
+          path: ${{ runner.temp }}/coverage-data
+          merge-multiple: true
+      - name: Join the two parts into one coverage report
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage-python.data
+        working-directory: packages/zn-gate-py
+        run: |
+          python -m coverage combine "$RUNNER_TEMP/coverage-data/part-1" "$RUNNER_TEMP/coverage-data/part-2"
+          python -m coverage xml -o "$RUNNER_TEMP/coverage-python.xml"
+          python -m coverage report > "$RUNNER_TEMP/coverage-python.txt"
+          cat "$RUNNER_TEMP/coverage-python.txt"
           {
             echo '### zn-gate (Python) coverage'
             echo '```'
-            grep -E '^TOTAL' "$RUNNER_TEMP/coverage-python.log"
+            grep -E '^TOTAL' "$RUNNER_TEMP/coverage-python.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload Python coverage report
@@ -723,7 +782,7 @@ jobs:
   alert-on-scheduled-failure:
     name: open or update the scheduled failure issue
     if: always() && github.repository == 'usezn/zn' && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
-    needs: [test-node, test-node-22, test-node-18, test-node-24, test-python-312, test-python, python-warnings, python-coverage, lint, pack-node, build-python, go]
+    needs: [test-node, test-node-22, test-node-18, test-node-24, test-python-312, test-python, python-warnings, python-coverage-part, python-coverage, lint, pack-node, build-python, go]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
