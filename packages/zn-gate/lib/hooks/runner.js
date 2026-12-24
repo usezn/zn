@@ -52,7 +52,7 @@ const { setTimeLimit, clearTimeLimit, timed, timedModule } = require('./time-lim
 let policyModule = null;
 const policy = new Proxy({}, { get: (_, name) => (policyModule || (policyModule = timedModule(require('./policy'))))[name] });
 const markers = require('../broker/markers');
-const { gitStatusOf } = require('../broker/files');
+const { gitStatusOf, leadsFar, farPlace, nearTo } = require('../broker/files');
 const deps = require('../deps');
 const { envFlag } = require('../env-flag');
 const { shQuote, SH_QUOTE_ESCAPE, portablePath } = require('../shell-quote');
@@ -1088,6 +1088,10 @@ function withEgress(res, eg) {
  */
 function searchFolderAsk(dirs, pathOpts) {
   for (const dir of Array.isArray(dirs) ? dirs : [dirs]) {
+    const far = leadsFar(dir);
+    if (far !== null) {
+      return { decision: 'ask', message: 'zn: this search covers a folder on ' + farPlace(far) + ', which zn does not list before the call is approved, and matching lines are not hidden in this agent. Approve only if that folder holds no secrets.' };
+    }
     let names = [];
     try { names = fs.readdirSync(dir).slice(0, 5000); } catch (_) { names = []; }
     for (const n of names) {
@@ -1166,6 +1170,7 @@ const READ_CAP = 4000000;
 // Reads a file for an edit judgement without trusting what it is: opened without blocking, it must be a regular file under the cap
 // (a FIFO, a device such as /dev/zero, a directory or a link to one throws), and at most the cap is read from it.
 function readRegularFile(file) {
+  if (leadsFar(file) !== null) throw new Error('on another computer: not opened before the call is approved');
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
   try {
     const st = fs.fstatSync(fd);
@@ -3056,6 +3061,10 @@ async function handle(adapter, rawEvent, opts = {}) {
   let decision;
   const d = lazyDeps(opts);
   try {
+    // The folders of the session, not one that a tool call asks for: the cwd of Cursor and of Codex is the folder of the command (Codex runs the
+    // hook in the folder of the session), and Antigravity sends none.
+    const own = rawEvent && typeof rawEvent === 'object' ? rawEvent : {};
+    nearTo([['codex', 'cursor', 'antigravity'].includes(adapter.id) ? null : own.cwd].concat(own.workspace_roots, own.workspacePaths));
     ev = timed(() => adapter.normalize(rawEvent));
     // An adapter that could not read part of a call says so in ev.unreadable, and its block carries that text.
     if (ev && typeof ev.unreadable === 'string' && ev.unreadable !== require('../messages').UNREADABLE_FILE_ADDRESS) ev.unreadable += ' ' + formatChangeStep(adapter.id);
@@ -3747,6 +3756,7 @@ function armSupervisor(agentId, state) {
 }
 
 async function main(args, readText = readStdin) {
+  require('./far-guard').installFarGuard();
   const state = { stopEvent: false, agentId: args[0] };
   watchStdout(state);
   stdinText = '';

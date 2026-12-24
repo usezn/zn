@@ -12,7 +12,7 @@
 module.exports = (function policyPaths(deps) {
   const {
     fs, os, path, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, OPAQUE_WRITE, PRELOAD_WRITE_NAMES,
-    exists, realOf, targetsOf, znCommand, normalizeWin32Spelling,
+    exists, leadsFar, realOf, targetsOf, znCommand, normalizeWin32Spelling,
   } = deps;
 
 /* ------------------------------ paths ------------------------------ */
@@ -1139,6 +1139,7 @@ function globOnDisk(abs, cmdBudget) {
       const segRe = globRegExp(keyOf(seg));
       for (const d of dirs) {
         let names;
+        if (leadsFar(d) !== null) return 'too-broad'; // on another computer: what it matches is not known
         try { names = fs.readdirSync(d); } catch (_) { continue; }
         budget -= names.length;
         if (budget < 0) return 'too-broad';
@@ -1193,6 +1194,10 @@ function overBudget(budget, n) {
    agent's timeout lets the command through. */
 const NOT_A_FILE = Symbol('not a regular file');
 function readHead(abs, max) {
+  const far = leadsFar(abs);
+  // On another computer: not opened before the call is approved. //c/x is drive C in Git Bash, and that reading is judged on its own
+  // (policy_win32_dotenv_content.test.js: a clean //c/clean/.env is allowed).
+  if (far !== null) return /^[\\/]{2}[a-z][\\/]/i.test(far) ? null : NOT_A_FILE;
   let fd;
   try {
     fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
@@ -1560,7 +1565,8 @@ function intoDirectory(dest, sources, forced, opts) {
   if (!isDir) {
     try {
       const ctx = contextOf(opts);
-      isDir = fs.statSync(path.resolve(ctx.cwd, expandEnv(expandHome(dest, ctx.home), ctx.env).text)).isDirectory();
+      const abs = path.resolve(ctx.cwd, expandEnv(expandHome(dest, ctx.home), ctx.env).text);
+      isDir = leadsFar(abs) !== null || fs.statSync(abs).isDirectory(); // on another computer it may be a folder
     } catch (_) { isDir = false; }
   }
   if (!isDir) return [];

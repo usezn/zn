@@ -1103,6 +1103,22 @@ The message ends with `(rule: secret-file:credential)` and says that agents may 
 
 **What to do:** ask your agent to name the file directly from the current folder, for example `cat app/.env`. If the file holds values, run `zn env shadow .env` in that folder, in your own terminal, so the agent sees markers instead.
 
+#### "zn: `<file>` is on another computer" / "is on drive `<X>`: (it can be a folder of another computer)"
+
+**What happened:** your agent named a `.env` or key file on a network share or, on Windows, on a drive that is not the one of Windows, of your account or of the project. zn does not look at files there before the call is approved, because a computer that does not answer would hold the check past the time limit of the agent. So zn cannot tell whether the file holds a secret. For a search in such a folder, zn asks you instead.
+
+**Is it safe?** Yes. The file was not read.
+
+**What to do:** if the project is on that share or drive, start your agent in the project folder: zn then checks its files as anywhere else. Otherwise copy the file into the project, or read it yourself.
+
+#### "zn: this command puts a link on another computer" / "puts a link on drive `<X>`: (it can be a folder of another computer)"
+
+**What happened:** your agent ran a command that makes, moves or copies a link to a network share or, on Windows, to a drive that is not the one of Windows, of your account or of the project, or that gives a drive letter to a folder of this computer. zn does not look there before a call is approved, so it could not tell later that the link leads to a protected file.
+
+**Is it safe?** Yes. The command did not run.
+
+**What to do:** ask your agent to make the link inside the project (a link in the project that leads to the other drive is allowed), or run the command yourself in your own terminal.
+
 #### "zn: `config` was not read because this command changes to a folder zn cannot follow"
 
 **What happened:** your agent changed folder with a `cd` that zn cannot follow (a variable, a substitution or `cd -` after an unknown folder), then ran a reading command (such as `cat`, `head` or `grep`) on a file named `config` or `config.json` with a relative path. Commands that only name `config` (`git config user.email`, `echo config`) are not refused. zn could not tell which folder the `cd` leads to, and a bare `config` there may be a credential file such as `~/.aws/config` or `~/.docker/config.json`.

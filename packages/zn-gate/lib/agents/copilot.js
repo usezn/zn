@@ -277,6 +277,8 @@ function insideFolder(dir, workspace) {
   const real = (p) => {
     let cur = path.resolve(p);
     const rest = [];
+    const far = require('../broker/files').leadsFar(cur); // on another computer: judged by its name
+    if (far !== null) return far;
     for (;;) {
       try { return path.join(fs.realpathSync(cur), ...rest); } catch (_) { /* go up */ }
       const up = path.dirname(cur);

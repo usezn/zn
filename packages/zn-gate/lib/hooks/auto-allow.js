@@ -191,8 +191,9 @@ function operandsOf(program, args) {
   return operands;
 }
 
-/** realpath of an existing path, or null when it does not exist (a command on a missing file only fails). */
+/** realpath of an existing path, or null when it does not exist (a command on a missing file only fails) or is on another computer. */
 function realOrNull(p) {
+  if (require('../broker/files').leadsFar(p) !== null) return null;
   try { return fs.realpathSync(p); } catch (_) { return null; }
 }
 

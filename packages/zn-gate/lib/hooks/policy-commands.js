@@ -14,7 +14,7 @@ const findReach = () => require('./find-reach'); // loaded only for a command th
 // In parentheses, so Node.js compiles it with the file and the compile cache keeps it.
 module.exports = (function policyCommands(deps) {
   const {
-    fs, os, path, exists, realOf, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
+    fs, os, path, exists, leadsFar, farPlace, realOf, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
     expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf,
     expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings,
     bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
@@ -302,6 +302,60 @@ function agentsDirRisky(t, w) {
  * The options are read only from that command's own words. A link made some other way (an interpreter) is not seen here;
  * a link that already exists is followed instead (physicalDotDot, cdBasesOf).
  */
+
+const GOES_TO_RE = /(?:\b(?:cd|chdir|sl|pushd|set-location|push-location)\s+(?:\/d\s+)?(?:-\w+[\s:]+)?["']?|(?:^|[;&|\n("'])\s*)([a-z]:|[\\/]{2}[^\\/\s"']+[\\/][^\\/\s"';&|]+)/gi;
+
+/**
+ * The refusal for a command that puts a link where zn does not look (linkPlaces): a later call would read through it under a harmless name.
+ * mv and cp put one there only when another of their operands is a link now.
+ */
+function farLinkDenial(words, opts, text) {
+  const wanted = words.filter((x) => x.linkPlaces && x.linkPlaces.length);
+  if (!wanted.length) return null;
+  const from = new Set([opts.cwd || process.cwd(), ...((opts.cdBases && opts.cdBases.dirs) || [])]);
+  // Also the drives and shares the text goes to in a way the readings lose: Z: alone, or cd Z:\; where the shell reading joins \ and ;
+  for (const m of text.matchAll(GOES_TO_RE)) from.add(m[1] + '\\');
+  const seen = new Set();
+  for (const { linkPlaces: places } of wanted) {
+    let link = places.moved ? null : true;
+    for (const place of places) {
+      if (seen.has(place) && !places.moved) continue;
+      seen.add(place);
+      if (overBudget(opts.budget, 0)) return TOO_SLOW_MESSAGE;
+      // An unquoted \\host\share is read with one backslash at the front: the command says which one it was.
+      const host = /^\\[^\\/]+/.exec(place);
+      const deny = farPlaceDenial(host && text.includes('\\' + host[0]) ? '\\' + place : place, from, opts);
+      if (!deny) continue;
+      if (link === null) link = places.some((p) => isLink(p, from, opts));
+      if (link) return deny;
+    }
+  }
+  return null;
+}
+
+function farPlaceDenial(place, from, opts) {
+  for (const cwd of from) {
+    const deny = bothReadings(place, { ...opts, cwd }, (view) => {
+      const r = resolvedOrDeny(place, view);
+      const far = r.deny ? null : leadsFar(r.abs);
+      if (far === null) return r.deny;
+      return 'zn: this command puts a link on ' + farPlace(far) + '. zn does not look there before a call is approved, so it could not tell where the link leads when it is used.' +
+        ' Make the link inside the project, or ask the user to run the command in their own terminal.';
+    });
+    if (deny) return deny;
+  }
+  return null;
+}
+
+/** Whether a word of the command names a link that is on the disk now, from any folder the command can be in. */
+function isLink(word, from, opts) {
+  for (const cwd of from) {
+    const r = resolvedOrDeny(word, { ...opts, cwd });
+    if (r.deny || leadsFar(path.dirname(r.abs)) !== null) continue;
+    try { if (fs.lstatSync(r.abs).isSymbolicLink()) return true; } catch (_) { /* no such name there */ }
+  }
+  return false;
+}
 
 /*
  * The curl and @file checks live in curl-files.js, loaded on the first command that can need them. They only act on a word
@@ -1221,7 +1275,7 @@ function findInZnFolders(words, text, spelled, opts) {
   const linksIn = (dir) => {
     if (!linkLists.has(dir)) {
       let names = [];
-      try { names = fs.readdirSync(rooted(dir), { withFileTypes: true }).slice(0, 5000).filter((e) => e.isSymbolicLink()).map((e) => e.name); } catch (_) { /* not there */ }
+      if (require('../broker/files').leadsFar(rooted(dir)) === null) try { names = fs.readdirSync(rooted(dir), { withFileTypes: true }).slice(0, 5000).filter((e) => e.isSymbolicLink()).map((e) => e.name); } catch (_) { /* not there */ }
       linkLists.set(dir, names);
     }
     return linkLists.get(dir);
@@ -1856,6 +1910,8 @@ function bashDenialText(cmd, opts = {}) {
   }
   const mentionsAgents = /\.agents/i.test(text);
   const makesLink = words.some((x) => x.link === true);
+  const linkDeny = farLinkDenial(words, opts, text);
+  if (linkDeny) return linkDeny;
   if (overBudget(opts.budget, 0)) return TOO_SLOW_MESSAGE;
   opts.cmdText = text;
   // A word is classified once per command: each classification resolves the path on disk, and a long command
@@ -3175,6 +3231,7 @@ function cdBasesOf(readings, opts, own = false) {
       for (let j = k + 1; chdir === null && j < words.length && words[j].seq === words[k].seq; j++) {
         const x = words[j].text.replace(/^["']|["']$/g, '').replace(/[;)}]+$/, '');
         if (!x || (x.startsWith('-') && x !== '-')) continue;
+        if (/^\/d$/i.test(x) && words[j + 1] && words[j + 1].seq === words[k].seq) continue; // cd /d DIR of cmd: an option, not drive D
         t = x;
         break;
       }

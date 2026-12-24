@@ -9,6 +9,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { leadsFar } = require('../broker/files');
 
 module.exports = function curlFiles(deps) {
   const { ASSIGNMENT_RE, CD_CMDS, DIR_STACK_RE, GIT_WRAPPERS, REDIRECT_OP_WORD_RE, bareHead, expandHome, programName, skipWrapper, slash } = deps;
@@ -81,7 +82,7 @@ function curlConfigFile(v, opts, depth = 0) {
   const paths = [];
   let found = 0;
   for (const abs of cands) {
-    if (special(abs)) return { refuse: true };
+    if (special(abs) || leadsFar(abs) !== null) return { refuse: true };
     let real;
     try { real = fs.realpathSync(abs); } catch (_) {
       // A file that does not exist where curl may run: refused when it exists nowhere (written by this command).
@@ -492,7 +493,8 @@ function unresolvedConfigDestinations(readings, names, opts) {
 
 function folderExists(p, home, cwd) {
   if (!p || /[*?[{$]/.test(p)) return false;
-  try { return fs.statSync(path.resolve(cwd, expandHome(p, home))).isDirectory(); } catch (_) { return false; }
+  const abs = path.resolve(cwd, expandHome(p, home));
+  try { return leadsFar(abs) === null && fs.statSync(abs).isDirectory(); } catch (_) { return false; }
 }
 
 /* pathsNamedElsewhere answers this when the only reason is a write to a place built from an expansion zn does not
@@ -593,7 +595,7 @@ function pathsNamedElsewhere(readings, paths, opts) {
           for (const a of at(c)) {
             if (holds(a)) return true;
             if (want.some((q) => path.basename(q) === path.basename(a))) {
-              try { if (wantSet.has(fs.realpathSync(a))) return true; } catch (_) { /* not there */ }
+              try { if (leadsFar(a) === null && wantSet.has(fs.realpathSync(a))) return true; } catch (_) { /* not there */ }
             }
           }
         }
@@ -635,7 +637,7 @@ function curlExecutableDir(env, cwd, program) {
   if (/[\/]/.test(word) && !/[$`]/.test(word)) return path.dirname(path.resolve(cwd, word));
   const sepRe = process.platform === 'win32' ? /;/ : /:/;
   for (const d of String(env.PATH || env.Path || '').split(sepRe)) {
-    if (!d) continue;
+    if (!d || leadsFar(path.resolve(cwd, d)) !== null) continue;
     for (const n of ['curl', 'curl.exe']) {
       try { if (fs.statSync(path.join(d, n)).isFile()) return path.resolve(cwd, d); } catch (_) { /* not here */ }
     }
@@ -650,6 +652,7 @@ function curlVariableFile(f, opts) {
   const exp = expandHome(t, opts.home || os.homedir());
   if (!path.isAbsolute(exp) && opts.cdBases && opts.cdBases.moved) return null;
   const abs = path.resolve(opts.cwd || process.cwd(), exp);
+  if (leadsFar(abs) !== null) return null;
   try {
     const real = fs.realpathSync(abs);
     if (/^[\\/](?:dev|proc)(?:[\\/]|$)/.test(slash(real))) return null;
@@ -663,7 +666,13 @@ function curlVariableFile(f, opts) {
 
 /* The configuration files curl reads by default (unless -q/--disable is its first argument), that exist now. */
 function curlDefaultConfigs(opts, curlProgram) {
-  return curlDefaultConfigPlaces(opts, curlProgram).filter((f) => { try { return fs.statSync(f).isFile(); } catch (_) { return false; } });
+  // A place on another computer is not looked at: it counts as there, and curlConfigFile then refuses it. The folder of a curl that is itself
+  // on another computer is left out.
+  const exe = curlExecutableDir(opts.env || process.env, opts.cwd || process.cwd(), curlProgram);
+  return curlDefaultConfigPlaces(opts, curlProgram).filter((f) => {
+    if (leadsFar(f) !== null) return path.dirname(f) !== exe;
+    try { return fs.statSync(f).isFile(); } catch (_) { return false; }
+  });
 }
 
 /* True when this command names a curlrc anywhere but as an argument curl reads: a redirect target, a word of

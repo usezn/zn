@@ -666,7 +666,9 @@ installs, and the plugins keep a plain command. Agent by agent:
 - **Codex CLI**: with a user install, tool calls, prompts and permission
   requests are blocked, and after a tool has run zn only warns. A project
   install does the same. With the plugin or older hooks, Codex reports a hook
-  failure and carries on: tool calls and prompts go ahead unchecked.
+  failure and carries on: tool calls and prompts go ahead unchecked. A tool call whose
+  hook does not answer in time is blocked by Codex 0.173.0 or later with hooks installed
+  by zn-gate 1.19.1 or later (they carry `onFailure: "block"`); otherwise it goes ahead.
 - **Cursor**: with a user install, shell commands, MCP calls, file reads,
   prompts and `preToolUse` calls (Write, Delete, Grep) are blocked, and after a
   tool has run zn only warns. A project install does the same. With the
@@ -786,6 +788,24 @@ A tool that an adapter reports only as a generic file access (some Gemini CLI, C
   The Codex `Stop` event is the exception: zn never blocks it, because exit code 2 would
   make Codex continue the answer. It reports the problem on stderr, and a failure inside
   zn prints a warning instead.
+
+- **A path on another computer is judged by its name.** zn does not look up
+  `\\server\share`, `//server/share` or `/net/server` before a call is approved, because
+  a computer that does not answer would hold the hook past the agent's time limit (since 1.19.1).
+  A `.env` file, a key file or a pattern there is refused and a search there asks; other files
+  are allowed as anywhere else. The shares of your home folder, of the project and of the folder
+  zn is installed in are looked up. On Windows a drive letter counts as another computer unless it is the
+  drive of Windows, of your account, of the project, of zn or of Node.js, so a second disk does too, also
+  when `ZN_HOME` or another variable names it. A command that puts a link on such a place is refused (`ln`,
+  `mklink`, `New-Item`, `fsutil`, `subst`, a link moved or copied there), because zn would not see where it
+  leads. Limit: zn does not follow a link that is on such a place: one that was there before, one that another
+  program makes, one inside a folder moved there, or one that the owner of the other computer put there. A file
+  there that is a link to a protected file of this computer is judged by the name of the link, and so is a drive
+  letter that already stands for a folder of this computer. In 1.19.0 these were followed. A
+  project or home folder that is itself on another computer can still make the check late, and so can a
+  Linux or macOS folder where a network disk is mounted under a local name. The same goes for a `TEMP`, `TMP` or
+  `TMPDIR` folder, or a `PATH` entry, that names another computer: the program that starts the hook uses them
+  before the hook runs.
 
 - **The unlocked vault answers any program of your user.** A command the
   agent runs can ask the vault daemon for a stored secret by name; the

@@ -29,6 +29,20 @@ test('check: zn hooks that are not in the background are protected', async (t) =
   assert.equal(r.state, 'protected');
 });
 
+test('check: the installed tool-call hook asks Codex to block when it fails, and one without that is named', async (t) => {
+  const ctx = codexHome(t);
+  const tree = JSON.parse(fs.readFileSync(ctx.file, 'utf8'));
+  const all = Object.entries(tree.hooks).flatMap(([event, groups]) => groups.flatMap((g) => g.hooks || [g]).map((h) => [event, h.onFailure]));
+  assert.ok(all.some(([event]) => event === 'PreToolUse') && all.some(([event]) => event !== 'PreToolUse'));
+  for (const [event, onFailure] of all) assert.equal(onFailure, event === 'PreToolUse' ? 'block' : undefined, event);
+  assert.doesNotMatch((await codexResult(ctx)).notes.join('\n'), /onFailure/);
+  for (const g of tree.hooks.PreToolUse) for (const h of g.hooks || [g]) delete h.onFailure;
+  fs.writeFileSync(ctx.file, JSON.stringify(tree));
+  const r = await codexResult(ctx);
+  assert.equal(r.state, 'protected', 'a hook that answers in time still blocks');
+  assert.match(r.notes.join('\n'), /no "onFailure": "block".*run `zn hooks install codex` again and approve the hooks with \/hooks/);
+});
+
 test('check: a zn hook with async true in hooks.json is not protected', async (t) => {
   const ctx = codexHome(t);
   const tree = JSON.parse(fs.readFileSync(ctx.file, 'utf8'));
