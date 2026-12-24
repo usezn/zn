@@ -242,6 +242,7 @@ function normalize(raw) {
   const cwd = typeof args.workdir === 'string' && args.workdir ? path.resolve(root, args.workdir) : root;
   const base = { cwd, sessionId: raw.sessionID || null, raw };
   if (raw.hook === 'chat.message') return { ...base, event: 'user_prompt', tool: null, input: { prompt: typeof raw.prompt === 'string' ? raw.prompt : '' } };
+  if (raw.hook === 'chat.attachment') return { ...base, event: 'user_prompt', tool: null, input: { attachment: { uri: raw.uri, name: raw.name, description: raw.description } } };
   const t = String(raw.tool || '');
   let tool;
   if (t === 'read_mcp_resource') tool = 'mcpresource';
@@ -549,7 +550,7 @@ function setError(event, text) {
 
 async function setupV2(ctx) {
   const toolOk = Boolean(ctx && ctx.tool && typeof ctx.tool.hook === "function");
-  const sessionOk = Boolean(ctx && ctx.session && typeof ctx.session.hook === "function");
+  const sessionOk = Boolean(ctx && ctx.session && typeof ctx.session.hook === "function" && typeof ctx.session.get === "function");
   if (!toolOk || !sessionOk) {
     // Fails loud, never silently: the error is written to standard error and thrown, so OpenCode reports that the plugin
     // did not start. When the tool hook alone is there, every tool call is refused with the same message.
@@ -558,7 +559,14 @@ async function setupV2(ctx) {
     if (toolOk) await ctx.tool.hook("execute.before", async () => { throw new Error(message); });
     throw new Error(message);
   }
-  const directory = ctx.location && ctx.location.directory;
+  // Every event is checked from the folder of its own session: ctx.location is the folder of this plugin instance, and a session can work in
+  // another one. Without that folder there is no check, so the answer is an error: the call is blocked, the output withheld, the message stopped.
+  const send = async (event, body) => {
+    let cwd;
+    try { cwd = (await ctx.session.get({ sessionID: event.sessionID })).location.directory; } catch (_) { cwd = undefined; }
+    if (typeof cwd !== "string" || !cwd) return { action: "error", message: "OpenCode did not say which folder this session works in" };
+    return runHook({ sessionID: event.sessionID, cwd, shell: SHELL, platform: process.platform, ...body });
+  };
   const settle = (r) => {
     if (r.action === "deny") throw new Error(r.message);
     if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this call was blocked. " + REPAIR);
@@ -569,7 +577,7 @@ async function setupV2(ctx) {
       const texts = executeTexts(input);
       if (texts === null) throw new Error("zn: OpenCode's execute tool was called with code or arguments that zn cannot read, so the call was blocked.");
       for (const command of texts) {
-        const r = await runHook({ hook: "tool.execute.before", tool: "bash", sessionID: event.sessionID, cwd: directory, args: { command }, shell: SHELL, platform: process.platform });
+        const r = await send(event, { hook: "tool.execute.before", tool: "bash", args: { command } });
         settle(r);
         // An execute call cannot take a rewrite of its code (the text was only read to be checked): when the rules ask
         // for one, the call is blocked instead of running the original code unprotected.
@@ -577,7 +585,7 @@ async function setupV2(ctx) {
       }
       return;
     }
-    const r = await runHook({ hook: "tool.execute.before", tool: V2_TOOL[event.tool] || event.tool, sessionID: event.sessionID, cwd: directory, args: input, shell: SHELL, platform: process.platform });
+    const r = await send(event, { hook: "tool.execute.before", tool: V2_TOOL[event.tool] || event.tool, args: input });
     settle(r);
     // As on 1.x (output.args[k] = v above), the rewrite is merged into the call: the runner sends only the keys it changed
     // (the command wrapped in zn run, scrubbed texts), so the other keys of the call (workdir, timeout) must stay.
@@ -590,7 +598,7 @@ async function setupV2(ctx) {
     const err = event.error;
     const errText = typeof err === "string" ? err : err && typeof err === "object" && typeof err.message === "string" ? err.message : "";
     if (errText) {
-      const r = await runHook({ hook: "tool.execute.after", tool, sessionID: event.sessionID, cwd: directory, args, shell: SHELL, platform: process.platform, output: errText });
+      const r = await send(event, { hook: "tool.execute.after", tool, args, output: errText });
       if (r.action === "error") setError(event, WITHHELD);
       else if (r.action === "output" && typeof r.output === "string" && r.output !== errText) setError(event, r.output);
     }
@@ -600,9 +608,8 @@ async function setupV2(ctx) {
     const nested = res.output && typeof res.output === "object" ? res.output : null;
     const text = typeof res.output === "string" ? res.output : nested && typeof nested.output === "string" ? nested.output : undefined;
     const list = Array.isArray(res.content) ? res.content : typeof res.content === "string" ? [{ type: "text", text: res.content }] : null;
-    const r = await runHook({
-      hook: "tool.execute.after", tool, sessionID: event.sessionID, cwd: directory,
-      args, shell: SHELL, platform: process.platform,
+    const r = await send(event, {
+      hook: "tool.execute.after", tool, args,
       output: text,
       metadata: res.metadata && typeof res.metadata === "object" ? res.metadata : undefined,
       content: list ? list.map((c) => (c && typeof c.text === "string" ? { type: c.type, text: c.text } : { type: c && c.type })) : undefined,
@@ -632,11 +639,20 @@ async function setupV2(ctx) {
     event.result = next;
   });
   await ctx.session.hook("prompt", async (event) => {
-    const text = event.prompt && typeof event.prompt.text === "string" ? event.prompt.text : "";
-    if (!text) return;
-    const r = await runHook({ hook: "chat.message", sessionID: event.sessionID, cwd: directory, prompt: text });
-    if (r.action === "deny") throw new Error(r.message);
-    if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this message was not sent. " + REPAIR);
+    const prompt = event.prompt && typeof event.prompt === "object" ? event.prompt : {};
+    const check = async (body) => {
+      const r = await send(event, body);
+      if (r.action === "deny") throw new Error(r.message);
+      if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this message was not sent. " + REPAIR);
+    };
+    if (typeof prompt.text === "string" && prompt.text) await check({ hook: "chat.message", prompt: prompt.text });
+    // OpenCode reads the attached files after this hook, so each one is checked here, also when the message has no text.
+    const files = prompt.files === undefined || prompt.files === null ? [] : prompt.files;
+    if (!Array.isArray(files)) throw new Error("zn: this message was not sent because zn cannot read its attachments.");
+    for (const f of files) {
+      const file = f && typeof f === "object" ? f : {};
+      await check({ hook: "chat.attachment", uri: file.uri, name: file.name, description: file.description });
+    }
   });
 }
 

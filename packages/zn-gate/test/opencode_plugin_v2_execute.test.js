@@ -39,7 +39,7 @@ async function loadPlugin(t) {
 
 function fakeContext() {
   const hooks = {};
-  const ctx = { location: { directory: process.cwd() }, tool: { hook: async (n, fn) => { hooks['tool.' + n] = fn; } }, session: { hook: async (n, fn) => { hooks['session.' + n] = fn; } } };
+  const ctx = { location: { directory: process.cwd() }, tool: { hook: async (n, fn) => { hooks['tool.' + n] = fn; } }, session: { get: async () => ({ location: { directory: process.cwd() } }), hook: async (n, fn) => { hooks['session.' + n] = fn; } } };
   return { hooks, ctx };
 }
 

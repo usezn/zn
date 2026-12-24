@@ -37,15 +37,18 @@ async function loadPlugin(t, answer) {
   return { mod, sent, setAnswer: (a) => { process.env.ZN_TEST_ANSWER = JSON.stringify(a); } };
 }
 
-// The context OpenCode 2.x gives setup(ctx): hooks are registered by name.
-function fakeContext(directory) {
+// The context OpenCode 2.x gives setup(ctx): hooks are registered by name. `sessions` holds the folder of a session that is not in `directory`.
+function fakeContext(directory, sessions = {}) {
   const hooks = {};
   return {
     hooks,
     ctx: {
       location: { directory },
       tool: { hook: async (name, fn) => { hooks['tool.' + name] = fn; return { dispose: async () => {} }; } },
-      session: { hook: async (name, fn) => { hooks['session.' + name] = fn; return { dispose: async () => {} }; } },
+      session: {
+        hook: async (name, fn) => { hooks['session.' + name] = fn; return { dispose: async () => {} }; },
+        get: async ({ sessionID }) => { const d = sessionID in sessions ? sessions[sessionID] : directory; if (d instanceof Error) throw d; return { id: sessionID, location: { directory: d } }; },
+      },
     },
   };
 }
@@ -79,7 +82,7 @@ test('setup fails loud on a context without the 2.x hooks, and refuses tool call
   const err = await stderrOf(async () => {
     await assert.rejects(p.mod.default.setup({ options: {}, agent: {} }), NOT_RUNNING);
     await assert.rejects(p.mod.default.setup(undefined), NOT_RUNNING);
-    await assert.rejects(p.mod.default.setup({ tool: {}, session: { hook: async () => {} } }), NOT_RUNNING);
+    await assert.rejects(p.mod.default.setup({ tool: {}, session: { hook: async () => {}, get: async () => {} } }), NOT_RUNNING);
   });
   assert.match(err, NOT_RUNNING);
   assert.match(err, /hooks install opencode/);
@@ -229,6 +232,48 @@ test('2.x prompt: a deny stops the message; an empty prompt is not sent to the r
   await assert.rejects(f.hooks['session.prompt']({ sessionID: 's1', prompt: { text: 'hello', files: [] } }), /so this message was not sent/);
   p.setAnswer({ action: 'none' });
   await f.hooks['session.prompt']({ sessionID: 's1', prompt: { text: 'hello', files: [] } });
+});
+
+test('2.x: every event is checked from the folder of its own session, and without one nothing passes', skip, async (t) => {
+  const p = await loadPlugin(t, { action: 'none' });
+  const f = fakeContext('/plugin', { s1: '/work/one', s2: '/work/two', s3: new Error('gone'), s4: undefined });
+  await p.mod.default.setup(f.ctx);
+  const all = async (sessionID) => {
+    await f.hooks['tool.execute.before']({ tool: 'read', sessionID, input: { path: 'a.txt' } });
+    await f.hooks['tool.execute.before']({ tool: 'execute', sessionID, input: { code: 'ls' } });
+    await f.hooks['tool.execute.after']({ tool: 'read', sessionID, input: { path: 'a.txt' }, status: 'completed', result: { output: 'text' }, error: { message: 'text' } });
+    await f.hooks['session.prompt']({ sessionID, prompt: { text: 'hello', files: [{ uri: 'file:///work/a.txt' }] } });
+  };
+  await all('s1');
+  await all('s2');
+  const sent = p.sent();
+  assert.deepEqual(sent.map((e) => [e.sessionID, e.cwd]), [...Array(6).fill(['s1', '/work/one']), ...Array(6).fill(['s2', '/work/two'])]);
+  for (const sessionID of ['s3', 's4']) {
+    await assert.rejects(f.hooks['tool.execute.before']({ tool: 'read', sessionID, input: { path: 'a.txt' } }), /did not say which folder this session works in\), so this call was blocked/);
+    await assert.rejects(f.hooks['session.prompt']({ sessionID, prompt: { text: 'hello' } }), /did not say which folder this session works in\), so this message was not sent/);
+    const ev = { tool: 'read', sessionID, input: {}, status: 'completed', result: { output: 'FAKEKEY', content: 'FAKEKEY' }, error: { message: 'FAKEKEY' } };
+    await f.hooks['tool.execute.after'](ev);
+    assert.ok(!JSON.stringify([ev.result, ev.error]).includes('FAKEKEY'));
+  }
+  assert.equal(p.sent().length, sent.length, 'the runner is not asked without a folder');
+});
+
+test('2.x prompt: every attached file is sent to the runner, also without text, and one that is refused stops the message', skip, async (t) => {
+  const p = await loadPlugin(t, { action: 'none' });
+  const f = fakeContext('/work');
+  await p.mod.default.setup(f.ctx);
+  const files = [{ uri: 'file:///work/a.txt', name: 'a.txt' }, { uri: 'data:text/plain,b', description: 'the b', mention: { start: 0, end: 1, text: '@' } }];
+  await f.hooks['session.prompt']({ sessionID: 's1', prompt: { text: '', files } });
+  assert.deepEqual(p.sent().map((e) => [e.hook, e.cwd, e.uri, e.name, e.description]), [['chat.attachment', '/work', 'file:///work/a.txt', 'a.txt', undefined], ['chat.attachment', '/work', 'data:text/plain,b', undefined, 'the b']]);
+  p.setAnswer({ action: 'deny', message: 'zn: a file attached to it' });
+  await assert.rejects(f.hooks['session.prompt']({ sessionID: 's1', prompt: { text: '', files: [files[0]] } }), /zn: a file attached to it/);
+  p.setAnswer({ action: 'error', message: 'timeout' });
+  await assert.rejects(f.hooks['session.prompt']({ sessionID: 's1', prompt: { text: '', files: [files[0]] } }), /so this message was not sent/);
+  p.setAnswer({ action: 'none' });
+  const n = p.sent().length;
+  await assert.rejects(f.hooks['session.prompt']({ sessionID: 's1', prompt: { text: '', files: 'a.txt' } }), /cannot read its attachments/);
+  await f.hooks['session.prompt']({ sessionID: 's1', prompt: { text: '', files: [null] } });
+  assert.equal(p.sent().length, n + 1, 'an entry that is no object still reaches the check, which refuses it');
 });
 
 test('2.x tool names reach the rules as the 1.x names, and a path argument counts as a file path', skip, () => {
