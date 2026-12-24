@@ -133,6 +133,7 @@ Informational reports and hardening suggestions without a demonstrated impact ar
 
 ## Security Advisories
 
+* [GHSA-w8xr-hmx3-jwr2](https://github.com/usezn/zn/security/advisories/GHSA-w8xr-hmx3-jwr2) — *On Windows, checking a command could connect to another computer named in it, before anybody approved it (npm >= 1.5.0-beta.1, < 1.19.1; fixed in 1.19.1)*
 * [GHSA-7826-w8pm-rgxf](https://github.com/usezn/zn/security/advisories/GHSA-7826-w8pm-rgxf) — *Command check let some refused deletes, disk overwrites and piped downloads through (npm >= 1.14.0-rc.2, < 1.19.0; PyPI >= 1.14.0rc2, < 1.19.0; fixed in 1.19.0)*
 * [GHSA-rg8x-jx52-c3c6](https://github.com/usezn/zn/security/advisories/GHSA-rg8x-jx52-c3c6) — *Agent hook gaps: unnamed events, unusable settings file, MCP config edits, OpenCode PATH (npm >= 1.5.0-beta.1, < 1.19.0; fixed in 1.19.0)*
 * [GHSA-mxrx-r6w3-pj7c](https://github.com/usezn/zn/security/advisories/GHSA-mxrx-r6w3-pj7c) — *Hooks did not recognise protected paths in some Windows, WSL, relative, wildcard and variable forms (npm >= 1.5.0-beta.1, < 1.19.0; PyPI >= 1.14.0rc2, < 1.19.0; fixed in 1.19.0)*

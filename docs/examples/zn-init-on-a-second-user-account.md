@@ -25,7 +25,7 @@ npx -y zn-gate vault status
 ```
 
 ```text
-Vault: not created yet (run `npx -y zn-gate@1.19.0 unlock`).
+Vault: not created yet (run `npx -y zn-gate@1.19.1 unlock`).
 ```
 
 ## 2. Run `init` on the second account

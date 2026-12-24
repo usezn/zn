@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.19.1] - 2026-12-25
+
+zn-gate 1.19.1 is a security patch for the hooks of the npm package. A path on a computer that does not answer can no longer make a check late. Update with `npm install -g zn-gate@1.19.1`. If you use Codex, then run `zn hooks install codex` and approve the hooks with `/hooks`. The Python package and the Rust gateway have no code changes in this release.
+
+### Changed
+- Upgrade note: a `.env` file, a key file or a pattern on another computer is now refused by its name, also when the file holds no secret, and a search there asks. On Windows this includes a drive that is not the one of Windows, of your account, of the project, of zn or of Node.js, so also a second disk such as `E:`. A `ZN_HOME` or an agent folder on such a drive is not read by the hooks: they say so and use the strictest settings. Other files there are read as before. Start your agent in a folder on that share or drive to have its files checked as before.
+- The Codex CLI hooks now carry `onFailure: "block"` on the tool-call event, so Codex 0.173.0 or later blocks a call when the hook fails or does not answer in time. Older versions ignore the key and run the call. Run `zn hooks install codex` and approve the hooks with `/hooks` to get it: Codex skips a changed hook until you do. `zn-gate check` says when the installed entry does not have it.
+
+### Security
+- The hooks no longer look up a path on another computer (`\\server\share`, `//server/share`, `/net/server`), or a link that leads to one, while they decide on a call. A computer that does not answer could hold the hook longer than the time limit of the agent: on Windows about 22 seconds when it is off and 44 when it accepts the connection and stays silent. Codex CLI, Cursor (except for a file read), Gemini CLI, Copilot CLI, Antigravity and Claude Code before 2.1.295 then run the call without an answer from zn, so a command that zn refuses could run when it named such a path first. The OpenCode plugin blocks the call after 20 seconds without an answer, and in ZCode the zn launcher blocks it after 2 minutes. The lookup also made Windows sign in to that computer before the call was approved. The path is now judged by its name, for every agent. Paths on the share of your home folder, of the project or of the folder zn is installed in are checked as before. (GHSA-w8xr-hmx3-jwr2)
+- On Windows the same goes for a drive letter, which can stand for a folder of another computer (a lost network drive held the hook for 82 seconds): zn looks up only the drives of Windows, of your account, of the project, of zn and of Node.js. No environment variable adds a drive. (GHSA-w8xr-hmx3-jwr2)
+- A command that puts a link on another computer or on such a drive is refused (`ln`, `mklink`, `New-Item`, `fsutil`, a link moved or copied there), and so is one that gives a drive letter to a folder of this computer (`subst`, `net use`): zn does not look there, so a protected file would get a name it does not know. Limit: zn does not follow a link that is on such a place: one that was there before, one that another program makes, one inside a folder moved there, or one that the owner of the other computer put there. A file there that is a link to a protected file of this computer is judged by the name of the link, and so is a drive letter that already stands for a folder of this computer. In 1.19.0 these were followed. (GHSA-w8xr-hmx3-jwr2)
+
 ## [1.19.0] - 2026-12-24
 
 zn-gate 1.19.0 brings the work done since 1.18.0. It adds signed checkpoints for the evidence ledger and evidence packs (hybrid Ed25519 and ML-DSA-65), evidence packs and OCSF and Timesketch exports of the decision log, opt-in canary credentials, an opt-in check of signed instruction files, and an experimental read-only auto-allow for Claude Code that is off by default. Most of the release is hardening: the command, shell and outgoing request checks read more ways of writing a command, and the evidence tools refuse damaged, linked or replaced files instead of reporting them as valid. If you set `ZN_HOME`, read the note under Changed before you upgrade: your agents now always use the vault in your account's own `~/.zn`. The OpenCode plugin is for OpenCode 1.x; OpenCode 2.x is not covered yet. The security fixes are listed under Security. Update with `npm install -g zn-gate` or `pip install -U zn-gate`, and report problems at https://github.com/usezn/zn/issues.
@@ -2199,7 +2212,8 @@ Limits: [docs/threat-model.md](docs/threat-model.md). Per-agent support:
 - MCP Server interface for Claude Code, Cursor, and custom agent loops.
 - Bidirectional inspection for prompt inputs and tool returns.
 
-[Unreleased]: https://github.com/usezn/zn/compare/v1.19.0...next
+[Unreleased]: https://github.com/usezn/zn/compare/v1.19.1...next
+[1.19.1]: https://github.com/usezn/zn/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/usezn/zn/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/usezn/zn/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/usezn/zn/compare/v1.16.0...v1.17.0
