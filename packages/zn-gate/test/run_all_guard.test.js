@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { uncovered, groups } = require('./run-all.js');
+const { uncovered, groups, runSteps } = require('./run-all.js');
 
 test('the runner guard reports test files that no step runs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-runall-'));
@@ -32,4 +32,17 @@ test('the runner cuts a long list of files into groups that fit in one command, 
   for (const g of cut) assert.ok(g.map((f) => '"' + f + '"').join(' ').length <= 24000);
   assert.deepStrictEqual(groups(['a', 'b'], 24000), [['a', 'b']]);
   assert.deepStrictEqual(groups([], 24000), []);
+});
+
+test('a step that fails does not stop the next ones, and every failed step is reported', (t) => {
+  t.mock.method(console, 'error', () => {});
+  const results = { a: { status: 0 }, b: { status: 7 }, c: { status: null, signal: 'SIGKILL' }, d: { status: null, error: new Error('not found') }, e: { status: 0 } };
+  const ran = [];
+  const run = (s) => { ran.push(s.label); return results[s.label]; };
+  const steps = Object.keys(results).map((label) => ({ label }));
+  assert.deepStrictEqual(runSteps(steps, run), ['b (exit 7)', 'c (exit signal SIGKILL)', 'd (not found)']);
+  assert.deepStrictEqual(ran, ['a', 'b', 'c', 'd', 'e']);
+  assert.deepStrictEqual(runSteps([{ label: 'a' }, { label: 'e' }], run), []);
+  results.a = { status: null, signal: 'SIGINT' };
+  assert.deepStrictEqual(runSteps(steps, run), ['a (exit signal SIGINT)'], 'a run stopped by hand ends there');
 });

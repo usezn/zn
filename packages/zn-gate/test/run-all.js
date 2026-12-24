@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Runs every test of the package, in order, and stops at the first failure.
+// Runs every test of the package, in order. A step that fails does not stop the next ones: the failed steps are listed at the end.
 //
 //   1. the files named in test/runner-plain.json, each with plain `node <file>`
 //   2. every other test/*.test.js under `node --test`, in as few commands as fit (see COMMAND_CHARS)
@@ -88,6 +88,20 @@ function load() {
   return steps;
 }
 
+// Runs every step with run(step) -> the result of spawnSync, and returns a line for each one that failed.
+function runSteps(steps, run) {
+  const failed = [];
+  for (const s of steps) {
+    const r = run(s);
+    if (!r.error && r.status === 0) continue;
+    const line = s.label + (r.error ? ' (' + r.error.message + ')' : ' (exit ' + (r.status === null ? 'signal ' + r.signal : r.status) + ')');
+    console.error('\nFAILED: ' + line);
+    failed.push(line);
+    if (r.signal === 'SIGINT') break; // stopped by hand
+  }
+  return failed;
+}
+
 function main() {
   const steps = load();
   if (process.argv.includes('--list')) {
@@ -105,21 +119,19 @@ function main() {
     console.error('run-all: the age-encryption package is missing, so the vault tests cannot run. Run `npm ci` in ' + root + ' first.');
     return 1;
   }
-  let n = 0;
-  for (const s of steps) {
+  const failed = runSteps(steps, (s) => {
     console.log('\n=== ' + s.label + ' ===');
-    const r = spawnSync(process.execPath, s.args, { cwd: root, stdio: 'inherit', shell: false });
-    if (r.error || r.status !== 0) {
-      console.error('\nFAILED: ' + s.label + (r.error ? ' (' + r.error.message + ')' : ' (exit ' + (r.status === null ? 'signal ' + r.signal : r.status) + ')'));
-      return r.status || 1;
-    }
-    n++;
+    return spawnSync(process.execPath, s.args, { cwd: root, stdio: 'inherit', shell: false });
+  });
+  if (failed.length) {
+    console.error('\n' + failed.length + ' of ' + steps.length + ' steps FAILED:\n' + failed.map((l) => '  ' + l).join('\n'));
+    return 1;
   }
-  console.log('\nOK: ' + n + ' steps passed');
+  console.log('\nOK: ' + steps.length + ' steps passed');
   return 0;
 }
 
-module.exports = { uncovered, groups };
+module.exports = { uncovered, groups, runSteps };
 
 if (require.main === module) {
   try {
