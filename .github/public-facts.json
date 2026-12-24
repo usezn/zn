@@ -110,41 +110,6 @@
         "file": "docs/examples/vault-status-reading.md",
         "pin": "zn-gate 1.14.0",
         "why": "sample status of a vault started by an older release, which zn reports as outdated (not a pin)"
-      },
-      {
-        "file": "README.md",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "docs/github-action.md",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "docs/examples/ci-secret-scan-gate.md",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "docs/examples/ci-step-example.md",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "examples/github-action/agent-in-ci.yml",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "examples/github-action/audit-workflow.yml",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "examples/github-action/workflow.yml",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
       }
     ]
   },
@@ -160,8 +125,8 @@
   },
   "examplesVersion": {
     "_comment": "The release the examples pin: always one that is published on npm and PyPI (value; lastPublished is the same release, read by the check while the next release is cut). It moves after a release is published, and so does lastPublished (requirements in the PyPI form, 1.14.0rc1 for 1.14.0-rc.1).",
-    "value": "1.18.0",
-    "lastPublished": "1.18.0",
+    "value": "1.19.0",
+    "lastPublished": "1.19.0",
     "files": [
       {
         "file": "examples/ag2-agent/requirements.txt",
