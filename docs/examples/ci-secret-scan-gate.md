@@ -33,9 +33,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Scan for secrets
-        uses: usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0
+        uses: usezn/zn@7afaf26124d83ef1327d5287845ed12771bf8523 # v1.19.0
         with:
-          version: '1.18.0'
+          version: '1.19.0'
           mode: scan
           path: '.'
 ```

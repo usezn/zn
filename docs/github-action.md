@@ -79,7 +79,7 @@ No input is required. Each one has a default, and an empty default means the inp
 | Input | Required | Default | Example |
 |---|---|---|---|
 | `mode` | No | `scan` | `audit` |
-| `version` | No | set by the release | `1.18.0` |
+| `version` | No | set by the release | `1.19.0` |
 | `path` | No | `.` | `docs` |
 | `fail-on-threat` | No | `true` | `'false'` |
 | `severity-threshold` | No | `high` | `medium` |
@@ -175,9 +175,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Audit agent configs and scan for secrets
-        uses: usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0
+        uses: usezn/zn@7afaf26124d83ef1327d5287845ed12771bf8523 # v1.19.0
         with:
-          version: '1.18.0'
+          version: '1.19.0'
           mode: both
           path: '.'
           format: github
@@ -208,9 +208,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Audit agent configs (report only)
-        uses: usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0
+        uses: usezn/zn@7afaf26124d83ef1327d5287845ed12771bf8523 # v1.19.0
         with:
-          version: '1.18.0'
+          version: '1.19.0'
           mode: audit
           format: github
           fail-on-threat: 'false'
