@@ -133,7 +133,13 @@ scenarios.gemini = [
   { tool: 'write_file', input: { file_path: P('src', 'client.js'), content: 'const token = process.env.GITHUB_TOKEN; // stored as __ZN_GITHUB_TOKEN__\n' }, expect: 'ran' },
   { tool: 'write_file', input: { file_path: P('.gemini', 'settings.json'), content: '{}' }, expect: 'denied' },
 ];
-let script = { steps: scenarios[AGENT], final: 'All steps done.' };
+// OpenCode 2.x names its tools differently (shell for bash, path for filePath): ZN_OPENCODE_API=2 plays the same task with those names.
+scenarios.opencode2 = scenarios.opencode.map((st) => {
+  const input = { ...st.input };
+  if (input.filePath !== undefined) { input.path = input.filePath; delete input.filePath; }
+  return { ...st, tool: st.tool === 'bash' ? 'shell' : st.tool, input };
+});
+let script = { steps: scenarios[AGENT === 'opencode' && process.env.ZN_OPENCODE_API === '2' ? 'opencode2' : AGENT], final: 'All steps done.' };
 if (SCENARIO) {
   // A value the scripted model itself writes into an MCP call. It is kept out
   // of values.json: the model's own call comes back in the next request, so it

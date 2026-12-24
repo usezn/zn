@@ -1334,6 +1334,19 @@ async function checkAgent(spec, ctx) {
       res.fix = w.fix;
     }
   }
+  if (spec.id === 'opencode' && installed && !res.problem) {
+    // OpenCode 2.x does not run a plugin written for 1.x ("V1 plugin implementations do not run in V2"): it logs a load error and
+    // none of zn's checks run. zn-gate's plugin carries the 2.x hooks from the release that added them.
+    let found = null;
+    let src = '';
+    try { found = require('./agents/versions').foundVersion('opencode', { env: ctx.env, cwd: ctx.cwd }); } catch (_) { found = null; }
+    try { src = readRegularText(userFile); } catch (_) { src = ''; }
+    const major = found ? parseInt(String(found).split('.')[0], 10) : 0;
+    if (major >= 2 && src && !src.includes(require('./agents/opencode').PLUGIN_V2_MARK)) {
+      res.problem = 'OpenCode ' + found + ' does not run the zn-gate plugin in ' + userFile + ': it was written for OpenCode 1.x, and OpenCode 2.x loads only plugins written for its own plugin API, so nothing of zn protects OpenCode';
+      res.fix = 'run `zn hooks install opencode` in your own terminal (it writes a plugin that OpenCode 2.x loads), restart OpenCode, then run `zn-gate check` again';
+    }
+  }
   if (spec.id === 'codex' && installed && !res.problem) {
     // Codex runs every PreToolUse hook at the same time, each with the original call: another tool's hook can
     // change a call after zn checked it, or answer an approval prompt. zn cannot see what that hook does.

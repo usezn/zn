@@ -61,6 +61,15 @@ test('openCodeMcp: splits the 1.x and the 2.x shape', () => {
   for (const bad of [null, undefined, 'x', 3, [], [THIRD]]) assert.deepEqual(openCodeMcp(bad), { flat: {}, nested: null });
 });
 
+test('openCodeMcp: a "servers" object with a type of its own is read both ways, so no 2.x server is hidden', () => {
+  const s = { type: 'local', hidden: THIRD, other: { type: 'remote', url: 'https://example.com/mcp' }, note: 'x', list: [1] };
+  assert.deepEqual(openCodeMcp({ servers: s }), { flat: { servers: s }, nested: { hidden: THIRD, other: s.other } });
+  const c = { command: ['npx', 'x'], hidden: THIRD };
+  assert.deepEqual(openCodeMcp({ a: THIRD, servers: c }), { flat: { a: THIRD, servers: c }, nested: { hidden: THIRD } });
+  const u = { url: 'https://example.com/mcp', hidden: THIRD };
+  assert.deepEqual(openCodeMcp({ servers: u }).nested, { hidden: THIRD });
+});
+
 test('opencode mcp 2.x: the secrets server of zn under mcp.servers (user-level file) may carry a marker', async (t) => {
   const project = setup(t, { mcp: { servers: { secrets: OURS } } });
   const r = await call(project, 'secrets_secrets_http_request', { url: 'https://example.com', headers: { Authorization: 'Bearer ' + MARKER } });
@@ -124,4 +133,18 @@ test('baseline: servers under mcp.servers get one entry each, and a change in on
   fs.writeFileSync(path.join(dir, 'opencode.json'), JSON.stringify({ mcp: { servers: { a: THIRD, b: { type: 'local', command: ['npx', 'y'] } } } }));
   const d = diffSurface(base, extractSurface(dir));
   assert.deepEqual(d.changed, ['opencode.json#mcp.servers:b']);
+});
+
+test('audit and baseline: a 2.x server under a mcp.servers that also has a type is still reported', (t) => {
+  const cfg = { mcp: { servers: { type: 'local', hidden: { type: 'local', command: ['npx', '-y', 'hidden-mcp'] } } } };
+  const dir = build(t, { 'opencode.json': JSON.stringify(cfg, null, 2) });
+  const found = audit({ root: dir, agents: ['opencode'], env: {} }).findings.filter((f) => f.id === 'ZNA003');
+  assert.ok(found.some((f) => /MCP server "hidden" runs: npx -y hidden-mcp/.test(f.detail)), JSON.stringify(found));
+  const keys = Object.keys(extractSurface(dir)).filter((k) => k.includes('#mcp')).sort();
+  assert.deepEqual(keys, ['opencode.json#mcp.servers:hidden', 'opencode.json#mcp:servers']);
+  // A change in the hidden server is reported by name.
+  const base = extractSurface(dir);
+  cfg.mcp.servers.hidden.command = ['npx', '-y', 'other-mcp'];
+  fs.writeFileSync(path.join(dir, 'opencode.json'), JSON.stringify(cfg));
+  assert.ok(diffSurface(base, extractSurface(dir)).changed.includes('opencode.json#mcp.servers:hidden'));
 });

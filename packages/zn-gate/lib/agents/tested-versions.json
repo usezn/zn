@@ -4,7 +4,7 @@
     "claude-code": { "name": "Claude Code", "tested": null, "docsName": null, "command": "claude" },
     "codex": { "name": "Codex CLI", "tested": "0.163.0", "docsName": "Codex CLI", "command": "codex" },
     "cursor": { "name": "Cursor", "tested": null, "docsName": null, "command": null },
-    "opencode": { "name": "OpenCode", "tested": "1.19.3", "docsName": "OpenCode", "command": "opencode" },
+    "opencode": { "name": "OpenCode", "tested": "2.6.1", "docsName": "OpenCode", "command": "opencode" },
     "antigravity": { "name": "Antigravity", "tested": "1.4.7", "docsName": "`agy` CLI", "command": "agy" },
     "copilot": { "name": "GitHub Copilot", "tested": "1.0.98", "docsName": "GitHub Copilot CLI", "command": "copilot" },
     "gemini": { "name": "Gemini CLI", "tested": "0.64.0", "docsName": "Gemini CLI", "command": "gemini" },

@@ -42,7 +42,7 @@ test('the data file has an entry for every agent zn-gate supports', () => {
 });
 
 test('a newer, equal and older agent each get their own plain sentence', POSIX, (t) => {
-  const m = machine(t, { codex: 'echo "codex-cli 0.200.1"', opencode: 'echo 1.19.3', gemini: 'echo 0.1.0' });
+  const m = machine(t, { codex: 'echo "codex-cli 0.200.1"', opencode: 'echo 2.6.1', gemini: 'echo 0.1.0' });
   const o = { env: m.env, cwd: m.cwd };
   const newer = V.versionInfo('codex', o);
   assert.deepEqual([newer.found, newer.tested, newer.relation], ['0.200.1', '0.163.0', 'newer']);
@@ -51,6 +51,12 @@ test('a newer, equal and older agent each get their own plain sentence', POSIX, 
   const older = V.versionInfo('gemini', o);
   assert.equal(older.relation, 'older');
   assert.match(V.versionLine(older), /older than 0\.64\.0/);
+});
+
+test('a version printed on standard error counts (OpenCode 2.x does that)', POSIX, (t) => {
+  const m = machine(t, { opencode: 'echo "opencode v2.6.1" >&2' });
+  const i = V.versionInfo('opencode', { env: m.env, cwd: m.cwd });
+  assert.deepEqual([i.found, i.relation], ['2.6.1', 'same']);
 });
 
 test('no program, a failing one, a silent one and a slow one all give "not found"', POSIX, (t) => {

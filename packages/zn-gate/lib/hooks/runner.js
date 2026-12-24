@@ -2719,6 +2719,38 @@ async function decidePromptText(ev, d, agentId, expansion) {
   };
 }
 
+/** A file attached to a message (OpenCode 2.x): the check of a file the agent reads, then its content, which reaches the model as it is. */
+async function decideAttachment(ev, d, agentId, opts) {
+  const { uri, name, description } = ev.input.attachment;
+  const got = require('./attachment').openAttachment(uri, (p) => policy.readDenial(p, { cwd: ev.cwd, home: opts.home }));
+  if (got.denied) return { decision: 'deny', message: got.denied };
+  const label = [name, description].filter((x) => typeof x === 'string' && x).join('\n');
+  const text = label + '\n' + (got.text || '');
+  const problem = got.problem || (text.length > EXPANSION_CAP && 'it is too long to check in time (over 1 MB of text)');
+  if (problem) {
+    return {
+      decision: 'deny',
+      message: 'zn: this message was not sent because zn cannot check a file attached to it for secrets: ' + problem + '. Send the message without it, or attach the part you need as text.',
+    };
+  }
+  let kinds = hasPrivateKey(text) ? ['PRIVATE_KEY'] : [];
+  if (!kinds.length && text.trim().length >= 8) {
+    const engine = d.engine();
+    let ctx = await ctxFor(ev, d, agentId, 'assistant');
+    if (typeof engine.prepare === 'function') ctx = await engine.prepare(ctx);
+    kinds = [...new Set((await scanOf(engine, text, ctx)).filter((s) => SECRET_SOURCES.has(s.source)).map((s) => s.type || 'SECRET'))];
+  }
+  if (!kinds.length) return { decision: 'allow' };
+  return {
+    decision: 'deny',
+    stats: { detections: Object.fromEntries(kinds.map((k) => [k, 1])) },
+    message: got.folder
+      ? 'zn: this message was not sent because a name in a folder attached to it contains a secret (' + kinds.map(kindLabel).join(', ') + '). Send the message without the folder, or rename the file first.'
+      : 'zn: this message was not sent because a file attached to it contains a secret (' + kinds.map(kindLabel).join(', ') + '). ' +
+      'Send the message without it, or take the value out of the file first. The agent can still open the file itself: zn then replaces the value before the model sees it.',
+  };
+}
+
 // A vault name: upper case, at most 64 characters. A JSON key such as
 // "db_password" is shown as DB_PASSWORD; anything else falls back to the kind.
 const NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
@@ -3066,7 +3098,7 @@ async function handle(adapter, rawEvent, opts = {}) {
     else if (ev.event === 'pre_tool' && ev.permissionRequest && adapter.id === 'claude-code') decision = await decidePermission(ev, d, adapter.id, opts);
     else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePreChecked(ev, d, adapter.id, opts); }
     else if (ev.event === 'post_tool') decision = await decidePost(ev, d, adapter.id, opts);
-    else if (ev.event === 'user_prompt') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = await decidePrompt(ev, d, adapter.id); }
+    else if (ev.event === 'user_prompt') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = ev.input.attachment ? await decideAttachment(ev, d, adapter.id, opts) : await decidePrompt(ev, d, adapter.id); }
     else if (ev.event === 'stop') decision = await decideStop(ev, d, adapter.id, opts);
     else if (ev.event === 'session_start') decision = decideSessionStart(ev, opts);
     else if (ev.event === 'prompt_expansion') decision = await decideExpansion(ev, d, adapter.id);

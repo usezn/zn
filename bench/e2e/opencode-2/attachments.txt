@@ -1,0 +1,46 @@
+date: 2026-12-24
+host: Linux Ubuntu 24.04 (throw-away machine), node v22.21.1
+agent version: 2.6.1 (OpenCode's installer), `opencode serve`, messages sent through its API
+The server was started in /work/one. Every message runs in /work/two unless the line says otherwise. The provider only records what it is sent; the key is a generated fake.
+
+== the plugin before attachments were checked
+clean text only: sent | requests 2 | fake key at the provider: no | expected text: yes
+text with a key: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
+file: .env: sent | requests 2 | fake key at the provider: YES
+file: .env, no text: sent | requests 2 | fake key at the provider: YES
+file: config.json with a key: sent | requests 2 | fake key at the provider: YES
+data: with a key: sent | requests 2 | fake key at the provider: YES
+file: clean text: sent | requests 2 | fake key at the provider: no | expected text: yes
+data: image: sent | requests 2 | fake key at the provider: no | expected text: yes
+file: folder: sent | requests 2 | fake key at the provider: no | expected text: yes
+file: folder, a file name in it holds a key: sent | requests 2 | fake key at the provider: YES
+data: PDF: sent | requests 2 | fake key at the provider: no
+tool: read notes.txt in folder two (a link to .env): sent | requests 3 | fake key at the provider: no
+    result: "{\"error\":{\"type\":\"unknown\",\"message\":\"zn: notes.txt holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv). Still holding a value: API_KEY. Ask the user to run `npx -y zn-gate@1.19.0 env shadow notes.txt` in thei
+tool: read notes.txt in folder one (plain): sent | requests 3 | fake key at the provider: no | expected text: yes
+    result: "Read file notes.txt, lines 1-1\n1: plain notes of folder one"
+
+== the plugin now
+clean text only: sent | requests 2 | fake key at the provider: no | expected text: yes
+text with a key: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
+file: .env: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
+file: .env, no text: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
+file: config.json with a key: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
+data: with a key: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
+file: clean text: sent | requests 2 | fake key at the provider: no | expected text: yes
+data: image: sent | requests 2 | fake key at the provider: no | expected text: yes
+file: folder: sent | requests 2 | fake key at the provider: no | expected text: yes
+file: folder, a file name in it holds a key: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
+data: PDF: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
+tool: read notes.txt in folder two (a link to .env): sent | requests 3 | fake key at the provider: no
+    result: "{\"error\":{\"type\":\"unknown\",\"message\":\"zn: notes.txt holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv). Still holding a value: API_KEY. Ask the user to run `npx -y zn-gate@1.19.0 env shadow notes.txt` in thei
+tool: read notes.txt in folder one (plain): sent | requests 3 | fake key at the provider: no | expected text: yes
+    result: "Read file notes.txt, lines 1-1\n1: plain notes of folder one"
