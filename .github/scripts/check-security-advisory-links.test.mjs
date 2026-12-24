@@ -121,3 +121,24 @@ test('the command fails on a missing or empty SECURITY.md, a broken link and a l
     assert.equal(run1().status, 0);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
+
+test('an unquoted HTML anchor href is checked like a quoted one', () => {
+  const wrong = run('<a href=docs/advisories/SEC-9.md>x</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.deepEqual(wrong.problems.map((p) => [p.line, p.target]), [[1, 'docs/advisories/SEC-9.md']]);
+  const right = run('<a href=docs/advisories/SEC-1.md>x</a>\n<a href=https://github.com/example/repo/blob/main/docs/advisories/SEC-1.md#fix-1>y</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.equal(right.links, 2);
+  assert.deepEqual(right.problems, []);
+});
+
+test('a bare href ends at whitespace or >, in any letter case, on a line that mixes quote styles', () => {
+  const r = run('<A HREF=docs/advisories/SEC-1.md#nope >a</A> <a href="docs/advisories/SEC-1.md#fix">b</a> <a href=\'docs/advisories/SEC-9.md\'>c</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.equal(r.links, 3);
+  assert.deepEqual(r.problems.map((p) => [p.line, p.target]), [[1, 'docs/advisories/SEC-1.md#nope'], [1, 'docs/advisories/SEC-9.md']]);
+});
+
+test('an href value that cannot be read is a problem, not a silent pass', () => {
+  const r = run('<a href="docs/advisories/SEC-1.md>x</a>\n<a href=>y</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.deepEqual(r.problems.map((p) => p.line), [1, 2]);
+  assert.match(r.problems[0].reason, /href value cannot be read/);
+  assert.match(r.problems[1].reason, /href value cannot be read/);
+});

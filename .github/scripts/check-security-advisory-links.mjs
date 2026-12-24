@@ -6,8 +6,9 @@
 //
 // A link counts when its target, resolved from the folder of SECURITY.md, starts with docs/advisories/. A GitHub
 // blob link (https://github.com/<owner>/<repo>/blob/<ref>/docs/advisories/...) counts too; its path is checked in
-// this checkout, whatever the ref. Inline links [text](target), HTML anchors (<a href="target">) and reference
-// definitions [label]: target are read outside fenced code blocks. Other external links are not checked.
+// this checkout, whatever the ref. Inline links [text](target), HTML anchors (<a href="target">, <a href='target'>,
+// <a href=target>) and reference definitions [label]: target are read outside fenced code blocks. An HTML anchor
+// whose href value cannot be read is a problem. Other external links are not checked.
 //
 //   node .github/scripts/check-security-advisory-links.mjs [SECURITY.md]     default: SECURITY.md
 import fs from 'node:fs';
@@ -51,14 +52,22 @@ export function anchorsOf(text) {
   return out;
 }
 
-/* The link targets of one line of Markdown: inline links and reference definitions. */
+/* The link targets of one line of Markdown: inline links and reference definitions as strings, and HTML anchors
+   whose href value cannot be read as { unreadable: text }. */
 function targetsOf(line) {
   const out = [];
   for (const m of line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) out.push(m[1]);
   const ref = line.match(/^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$/);
   if (ref) out.push(ref[1]);
-  // HTML anchors (<a href="...">) are links too; without this an advisory link written that way was never checked.
-  for (const m of line.matchAll(/<a\s[^>]*?\bhref\s*=\s*["']([^"']*)["']/gi)) out.push(m[1]);
+  // HTML anchors are links too. The value is double-quoted, single-quoted or bare (ends at whitespace or > ), in any
+  // letter case. Without this an advisory link written that way was never checked, and a value that cannot be read
+  // (an unclosed quote, a missing value) is reported instead of passing silently.
+  for (const m of line.matchAll(/<a\s[^>]*?\bhref\s*=\s*/gi)) {
+    const rest = line.slice(m.index + m[0].length);
+    const v = rest.match(/^(?:"([^"]*)"|'([^']*)'|([^\s"'<>=`]+))/);
+    if (v) out.push(v[1] ?? v[2] ?? v[3]);
+    else out.push({ unreadable: `href=${rest.slice(0, 40)}` });
+  }
   return out;
 }
 
@@ -76,7 +85,12 @@ export function checkLinks(text, { read }) {
       return;
     }
     if (fence) return;
-    for (const raw of targetsOf(line)) {
+    for (const item of targetsOf(line)) {
+      if (typeof item !== 'string') {
+        problems.push({ line: i + 1, target: item.unreadable, reason: 'href value cannot be read' });
+        continue;
+      }
+      const raw = item;
       let target = raw;
       try { target = decodeURI(raw); } catch { /* keep the raw text */ }
       const blob = target.match(BLOB_URL);
