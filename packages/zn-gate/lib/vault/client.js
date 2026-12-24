@@ -55,7 +55,6 @@
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const crypto = require('crypto');
 const store = require('./store');
 const exe = require('../exe');
 const { CODES, znError } = require('../errors');
@@ -92,7 +91,7 @@ function endpoint(opts) {
   const p = store.paths(opts);
   const keyFile = path.join(p.runDir, 'session.key');
   if (process.platform === 'win32') {
-    const tag = crypto.createHash('sha256').update('zn-pipe\0' + p.home.toLowerCase()).digest('hex').slice(0, 24);
+    const tag = require('crypto').createHash('sha256').update('zn-pipe\0' + p.home.toLowerCase()).digest('hex').slice(0, 24);
     return { address: '\\\\.\\pipe\\zn-vault-' + tag, keyFile, unix: false };
   }
   const address = path.join(p.runDir, 'vault.sock');
@@ -107,12 +106,12 @@ function claimOf(c) {
 }
 
 function hmac(key, ...parts) {
-  return crypto.createHmac('sha256', key).update(parts.join('\0')).digest('hex');
+  return require('crypto').createHmac('sha256', key).update(parts.join('\0')).digest('hex');
 }
 
 function safeEqualHex(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length || !/^[0-9a-f]+$/.test(a)) return false;
-  return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+  return require('crypto').timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 }
 
 /* Real path of the executable argv0 runs, on the given PATH; null if none.
@@ -186,7 +185,7 @@ class VaultClient {
       try { key = readSessionKey(ep.keyFile); } catch (err) { reject(err); return; }
       const socket = net.createConnection(ep.address);
       socket.setEncoding('utf8');
-      const state = { socket, pending: new Map(), nextId: 1, stage: 'hello', buf: '', clientNonce: crypto.randomBytes(16).toString('hex'), serverNonce: null };
+      const state = { socket, pending: new Map(), nextId: 1, stage: 'hello', buf: '', clientNonce: require('crypto').randomBytes(16).toString('hex'), serverNonce: null };
       this.connState = state;
       const fail = (err) => {
         for (const p of state.pending.values()) p.reject(err);

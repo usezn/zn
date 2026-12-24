@@ -13,7 +13,7 @@ const { tempDir } = require('./helpers/tmp');
 
 const NOW = Date.UTC(2026, 10, 5, 12, 0, 0);
 const HOUR = 60 * 60 * 1000;
-const NPM_URL = (n) => 'https://registry.npmjs.org/' + n.replace('/', '%2F');
+const NPM_URL = (n) => 'https://registry.npmjs.org/' + n.replaceAll('/', '%2F');
 
 function fakeFetch(answer) {
   const calls = [];

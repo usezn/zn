@@ -620,7 +620,7 @@ test('Windows key ACL: only the current account, SYSTEM and Administrators; fail
   ck._setWindowsAclTestHooks({ platform: 'win32', userSid: () => user, readSddl: () => goodSddl });
   assert.doesNotThrow(() => ck.assertOwnerOnlyAccess(keyFile));
 
-  ck._setWindowsAclTestHooks({ readSddl: () => `${goodSddl.replace('D:PAI', 'D:PAI')}(A;;FR;;;${other})` });
+  ck._setWindowsAclTestHooks({ readSddl: () => `${goodSddl}(A;;FR;;;${other})` });
   assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), new RegExp(`grants access to ${other}`));
 
   ck._setWindowsAclTestHooks({ readSddl: () => { throw new Error('Command failed: icacls.exe (exit code 5)'); } });

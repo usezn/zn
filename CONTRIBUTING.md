@@ -251,7 +251,7 @@ CI also runs `node .github/scripts/check-rule-versions.mjs`, which fails when th
 
 When adding new detection rules:
 1. Ensure the rule ID follows naming conventions (`pi:name`, `evasion:name`, `exfil:name`, `indirect:name`).
-2. Add the rule to **both** `packages/zn-gate/lib/rules.js` and `packages/zn-gate-py/src/zn_gate/rules.py`.
+2. Add the rule to **both** `packages/zn-gate/lib/rules.js` and `packages/zn-gate-py/src/zn_gate/rules.py`. The Python provider token formats and credential value checks are in `_rules_credentials.py`, next to `rules.py`.
 3. Bump `RULES_VERSION` in both packages.
 4. Add positive test cases (attack vectors that must be blocked) and negative test cases (benign developer code that must be allowed).
 5. Verify zero false positives against real technical text (SQL, React, Docker, shell scripts).
@@ -262,7 +262,7 @@ Each rule layer has a version constant. A change to any file of a layer must com
 
 | Layer | Constant | Files that need a bump | Python twin (same value) |
 | --- | --- | --- | --- |
-| Detection rules | `RULES_VERSION` | `lib/rules.js`, `lib/mcp-secrets.js` | `packages/zn-gate-py/src/zn_gate/rules.py` |
+| Detection rules | `RULES_VERSION` | `lib/rules.js`, `lib/mcp-secrets.js` | `packages/zn-gate-py/src/zn_gate/rules.py`, `_rules_credentials.py` |
 | Scrubber types | `SCRUB_RULES_VERSION` | `lib/scrub/patterns.js`, `lib/scrub/exact.js` | none |
 | `zn audit` | `AUDIT_RULES_VERSION` | `lib/audit/rules.js`, `lib/audit/patterns.js`, `lib/loader-env.js` | none |
 | Hook policy | `POLICY_RULES_VERSION` | `lib/hooks/policy.js`, `lib/hooks/policy-paths.js`, `lib/hooks/policy-shell.js`, `lib/hooks/policy-commands.js`, `lib/win-path.js`, `lib/hooks/curl-files.js`, `lib/broker/files.js`, `lib/broker/markers.js`, `lib/broker/dotenv.js`, `lib/shell-quote.js`, `lib/destructive.js`, `lib/shell-vars.js`, `lib/loader-env.js` | none |

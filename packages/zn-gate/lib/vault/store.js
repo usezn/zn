@@ -28,7 +28,6 @@ const fs = require('fs');
 const { trimTrailing } = require('../linear-text');
 const os = require('os');
 const path = require('path');
-const crypto = require('crypto');
 const { CODES, znError } = require('../errors');
 const winacl = require('./winacl');
 
@@ -72,7 +71,7 @@ function normalizeProject(project) {
 
 /** Stable, non-reversible file key for a project (hash of its path or id). */
 function projectKey(project) {
-  return crypto.createHash('sha256').update('zn-project-v1\0' + normalizeProject(project)).digest('hex').slice(0, 32);
+  return require('crypto').createHash('sha256').update('zn-project-v1\0' + normalizeProject(project)).digest('hex').slice(0, 32);
 }
 
 function projectFile(project, opts) {
@@ -169,7 +168,7 @@ async function decryptWithPassphrase(passphrase, ciphertext) {
 
 function writePrivateFile(file, data) {
   ensurePrivateDir(path.dirname(file));
-  const tmp = file + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+  const tmp = file + '.' + process.pid + '.' + require('crypto').randomBytes(6).toString('hex') + '.tmp';
   const fd = fs.openSync(tmp, 'wx', 0o600);
   try {
     fs.writeSync(fd, data);

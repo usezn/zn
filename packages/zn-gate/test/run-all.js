@@ -3,7 +3,7 @@
 // Runs every test of the package, in order, and stops at the first failure.
 //
 //   1. the files named in test/runner-plain.json, each with plain `node <file>`
-//   2. every other test/*.test.js, together under `node --test`
+//   2. every other test/*.test.js under `node --test`, in as few commands as fit (see COMMAND_CHARS)
 //   3. test/integration/test_agent_workflows.js
 //   4. `node bin/cli.js test`
 //
@@ -26,6 +26,8 @@ const EXCLUDE = [];
 
 // Test-looking files that have their own explicit step.
 const EXPLICIT = ['integration/test_agent_workflows.js'];
+// Windows refuses a command line over 32,767 characters, so the list of files is cut into groups well below it.
+const COMMAND_CHARS = 24000;
 const TEST_NAME = /(\.test\.[cm]?js|_test\.js)$/;
 
 function walk(dir, base) {
@@ -42,6 +44,18 @@ function walk(dir, base) {
 function uncovered(dir, { plain, harness, exclude }) {
   const covered = new Set([...plain, ...harness, ...exclude, ...EXPLICIT]);
   return walk(dir, '').filter((f) => TEST_NAME.test(f) && !covered.has(f)).sort();
+}
+
+// The files in the same order, in groups whose names (with a space and quotes each) stay within max characters.
+function groups(files, max) {
+  const out = [];
+  let size = 0;
+  for (const f of files) {
+    if (!out.length || size + f.length + 3 > max) { out.push([]); size = 0; }
+    out[out.length - 1].push(f);
+    size += f.length + 3;
+  }
+  return out;
 }
 
 function load() {
@@ -63,7 +77,9 @@ function load() {
   const steps = [];
   for (const f of plain) steps.push({ label: rel(f), args: [rel(f)] });
   if (!harness.length) throw new Error('no test/*.test.js files found for node --test');
-  steps.push({ label: 'node --test (' + harness.length + ' files)', args: ['--test', ...harness.map(rel)], files: harness.map(rel) });
+  for (const files of groups(harness.map(rel), COMMAND_CHARS)) {
+    steps.push({ label: 'node --test (' + files.length + ' of ' + harness.length + ' files)', args: ['--test', ...files], files });
+  }
   steps.push({ label: 'test/integration/test_agent_workflows.js', args: ['test/integration/test_agent_workflows.js'] });
   steps.push({ label: 'bin/cli.js test', args: ['bin/cli.js', 'test'] });
 
@@ -103,7 +119,7 @@ function main() {
   return 0;
 }
 
-module.exports = { uncovered };
+module.exports = { uncovered, groups };
 
 if (require.main === module) {
   try {

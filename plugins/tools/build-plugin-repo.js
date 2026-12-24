@@ -314,34 +314,35 @@ function loaderAccess(text) {
   return null;
 }
 
-// lib/hooks/runner.js checks, on each call, that the files of the vault client have not changed since install, even
-// when the client is not loaded on that call. It hands each file to the .js loader that the launcher installed (VERIFY_JS
-// above), with a module that compiles nothing: that loader hashes the file against the install manifest and ends the run
-// when it differs, is missing or lies outside the package (fail closed). Reaching that loader needs Node's loader table,
-// require('module')._extensions['.js']. This is the one reviewed use outside the launcher: it is allowed only when the
-// whole function, from its first line to the closing brace at the start of a line, is byte for byte the reviewed text
-// (its SHA-256 below), and the file defines it once. Any change to the function, or any other loader access in the
-// runner or in any other file, is still refused.
-const VAULT_CHECK_FILE = /^lib\/hooks\/runner\.js$/;
-const VAULT_CHECK_START = '\nfunction checkVaultClientFiles() {\n';
-const VAULT_CHECK_NAME = /\bfunction\s+checkVaultClientFiles\b/g;
-const VAULT_CHECK_SHA256 = '8b18076ad85e8af7d2b6862fe1c31e3d24ae4b81095f1f7f879c38007b296f87';
+// lib/hooks/runner.js checks, on each call, that the files it loads only when a call needs them (the vault client,
+// the rules, the installer) have not changed since install, even when that call does not load them. It hands each
+// file to the .js loader that the launcher installed (VERIFY_JS above), with a module that compiles nothing: that
+// loader hashes the file against the install manifest and ends the run when it differs, is missing or lies outside
+// the package (fail closed). Reaching that loader needs Node's loader table, require('module')._extensions['.js'].
+// This is the one reviewed use outside the launcher: it is allowed only when the whole function, from its first line
+// to the closing brace at the start of a line, is byte for byte the reviewed text (its SHA-256 below), and the file
+// defines it once. Any change to the function, or any other loader access in the runner or in any other file, is
+// still refused.
+const FILE_CHECK_FILE = /^lib\/hooks\/runner\.js$/;
+const FILE_CHECK_START = '\nfunction checkPackageFiles(files) {\n';
+const FILE_CHECK_NAME = /\bfunction\s+checkPackageFiles\b/g;
+const FILE_CHECK_SHA256 = 'c59b3e10e9918a6c8e04f813414e9a1ec57f34911b11eb5ad13f908f2525a5ad';
 
-/** The text of the checkVaultClientFiles function (first line to closing brace, with its newline), or null. */
-function vaultCheckFunction(text) {
-  const start = text.indexOf(VAULT_CHECK_START);
-  if (start < 0 || (text.match(VAULT_CHECK_NAME) || []).length !== 1) return null;
+/** The text of the checkPackageFiles function (first line to closing brace, with its newline), or null. */
+function fileCheckFunction(text) {
+  const start = text.indexOf(FILE_CHECK_START);
+  if (start < 0 || (text.match(FILE_CHECK_NAME) || []).length !== 1) return null;
   const end = text.indexOf('\n}\n', start + 1);
   if (end < 0) return null;
   return { start: start + 1, end: end + 3, body: text.slice(start + 1, end + 3) };
 }
 
-/** For lib/hooks/runner.js only: the text without the reviewed checkVaultClientFiles function (unchanged otherwise). */
-function withoutVaultClientCheck(rel, text) {
-  if (!VAULT_CHECK_FILE.test(rel)) return text;
-  const fn = vaultCheckFunction(text);
+/** For lib/hooks/runner.js only: the text without the reviewed checkPackageFiles function (unchanged otherwise). */
+function withoutFileCheck(rel, text) {
+  if (!FILE_CHECK_FILE.test(rel)) return text;
+  const fn = fileCheckFunction(text);
   if (!fn) return text;
-  if (crypto.createHash('sha256').update(fn.body, 'utf8').digest('hex') !== VAULT_CHECK_SHA256) return text;
+  if (crypto.createHash('sha256').update(fn.body, 'utf8').digest('hex') !== FILE_CHECK_SHA256) return text;
   return text.slice(0, fn.start) + text.slice(fn.end);
 }
 
@@ -394,9 +395,9 @@ function dynamicImports(rel, text, problems) {
     if (lit) out.push(lit[2]);
     else problems.push(rel + ': import() with a computed name cannot be checked');
   }
-  const checked = withoutVaultClientCheck(rel, withoutLauncherVerifyScript(rel, withoutVerifyJs(rel, withoutCompileCacheUse(rel, text))));
+  const checked = withoutFileCheck(rel, withoutLauncherVerifyScript(rel, withoutVerifyJs(rel, withoutCompileCacheUse(rel, text))));
   // A tarball packed from a CRLF checkout has CRLF line ends, so the reviewed text never matches its hash.
-  const crlf = (VERIFY_JS_FILE.test(rel) || VAULT_CHECK_FILE.test(rel)) && text.includes('\r\n') ? ' (this file has CRLF line ends: pack the release from an LF checkout)' : '';
+  const crlf = (VERIFY_JS_FILE.test(rel) || FILE_CHECK_FILE.test(rel)) && text.includes('\r\n') ? ' (this file has CRLF line ends: pack the release from an LF checkout)' : '';
   if (UNCHECKABLE.test(checked)) {
     problems.push(rel + ': uses createRequire, import.meta.resolve, process.mainModule or the "module" built-in, which cannot be checked' + crlf);
   }
@@ -638,7 +639,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-module.exports = { build, readSource, bundleFiles, checkImports, checkLimits, verifyJsSpliceOk, vaultCheckFunction, PLUGIN_FILES, ZCODE_FILES, ZCODE_DIR, BUNDLED_DIR, PRUNE };
+module.exports = { build, readSource, bundleFiles, checkImports, checkLimits, verifyJsSpliceOk, fileCheckFunction, PLUGIN_FILES, ZCODE_FILES, ZCODE_DIR, BUNDLED_DIR, PRUNE };
 
 if (require.main === module) {
   build(parseArgs(process.argv.slice(2))).then((r) => {
