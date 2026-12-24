@@ -1,2 +1,2 @@
-zn-gate==1.18.0
+zn-gate==1.19.0
 llama-index-core==0.14.25

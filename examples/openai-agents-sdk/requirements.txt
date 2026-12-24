@@ -1,2 +1,2 @@
-zn-gate==1.18.0
+zn-gate==1.19.0
 openai-agents==0.24.0
