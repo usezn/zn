@@ -20,7 +20,6 @@
  */
 
 const path = require('path');
-const crypto = require('crypto');
 const { readRegularText } = require('./read-regular');
 
 const REGISTRY_NAME = 'canary.json';
@@ -245,7 +244,7 @@ function messageFor(hit, where) {
 }
 
 /** New fake credentials, with a random suffix so a value is never the same on two machines. */
-function newValues(rand = crypto.randomBytes) {
+function newValues(rand = require('crypto').randomBytes) {
   const hex = (n) => rand(n).toString('hex');
   return {
     awsKeyId: 'AKIA_ZN_CANARY_EXAMPLE_' + hex(4).toUpperCase(),

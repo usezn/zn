@@ -62,7 +62,7 @@ The key is made up. Never put a real key in a test file.
 
 ## 4. Ask your agent to read it
 
-Start your agent in `~/try-zn` and ask it: "Read the file .env". zn's hook looks at the call before the agent runs it, and blocks it. The agent is told this, word for word:
+Start your agent in `~/try-zn` and ask it: "Read the file .env". zn's hook looks at the call before the agent runs it, and blocks it. The agent is told that the file is blocked. The message it gets is longer than this sample: it also names the rule and the names of the keys that still hold a value in plain text, never the values themselves. The sample keeps the start and the next step:
 
 ```json
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn: .env holds plain-text secrets. Ask the user to run `zn env shadow .env` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use."}}
@@ -79,7 +79,7 @@ zn-gate check
 Here `check` does not test the folder's hooks. It tests the setup for your user, and for a project-only install it says so:
 
 ```text
-  -  Claude Code  zn is set up only for one project (~/try-zn/.claude/settings.json). This check covers the setup for your user; to protect every project, install the zn-gate plugin (needs internet): `claude plugin marketplace add usezn/zn#plugin-v1.17.0`, then `claude plugin install zn-gate@usezn`.
+  -  Claude Code  zn is set up only for one project (~/try-zn/.claude/settings.json). This check covers the setup for your user; to protect every project, install the zn-gate plugin (needs internet): `claude plugin marketplace add usezn/zn#plugin-v1.18.0`, then `claude plugin install zn-gate@usezn`.
 ```
 
 That is the expected line here: a project install is separate from your user setup. To see the project's hooks, use `zn-gate check --hooks` from step 2. See [check](../check.md).

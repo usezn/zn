@@ -25,6 +25,94 @@ def _redact(text: str) -> str:
     from .rules import mask_token_runs, redact_secrets  # local import avoids import cycles
     return mask_token_runs(redact_secrets(text)[0])
 
+_PREVIEW_MAX_DEPTH = 64
+# The preview keeps 120 characters, so only the start of the payload is redacted for it (see PREVIEW_REDACT_CHARS
+# in lib/evidence.js): 64 KB leaves room for a long secret that starts in the first 120 characters (a private
+# key block) to be matched whole, and keeps the work bounded however large the payload is.
+_PREVIEW_REDACT_CHARS = 64 * 1024
+
+
+def _redacted_json_head(value: Any) -> str:
+    """The compact JSON of a parsed value with the secrets of its string values redacted one value at a time (a
+    value that starts a string is read from its own start), built only as far as the preview needs: the walk goes
+    in serialisation order and stops once the text is longer than _PREVIEW_REDACT_CHARS, and a string is cut to
+    what is left of that budget before it is redacted. Nesting deeper than 64 levels is cut."""
+    from .rules import redact_named_value, redact_secrets  # local import avoids import cycles
+    out: List[str] = []
+    size = 0
+
+    def push(t: str) -> None:
+        nonlocal size
+        out.append(t)
+        size += len(t)
+
+    def dump(v: Any) -> str:
+        return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+
+    def walk(v: Any, depth: int, name: str = "") -> None:
+        if isinstance(v, str):
+            room = max(_PREVIEW_REDACT_CHARS - size, 0)
+            part = v[:room] if len(v) > room else v
+            # A value that its name makes a secret is masked whole, not only the keys inside it.
+            push(dump(redact_named_value(name, part) or redact_secrets(part)[0]))
+        elif isinstance(v, (list, tuple, dict)):
+            if depth >= _PREVIEW_MAX_DEPTH:
+                push('"[REDACTED_TOO_DEEP]"')
+            elif isinstance(v, dict):
+                push("{")
+                first = True
+                for k, item in v.items():
+                    if size > _PREVIEW_REDACT_CHARS:
+                        break
+                    if not first:
+                        push(",")
+                    first = False
+                    # The key as json.dumps writes it, cut to what is left of the budget first (a longer key
+                    # already fills the budget).
+                    room = max(_PREVIEW_REDACT_CHARS - size, 0)
+                    if isinstance(k, str) and len(k) > room:
+                        k = k[:room]
+                    push(dump({k: 0})[1:-3] + ":")
+                    walk(item, depth + 1, k if isinstance(k, str) else "")
+                push("}")
+            else:
+                push("[")
+                for i, item in enumerate(v):
+                    if size > _PREVIEW_REDACT_CHARS:
+                        break
+                    if i:
+                        push(",")
+                    walk(item, depth + 1)
+                push("]")
+        else:
+            push(dump(v))
+
+    walk(value, 0)
+    return "".join(out)
+
+
+def _preview_of(raw_payload: Any, payload_str: str) -> str:
+    """The preview of a payload (see previewForPayload in lib/evidence.js): the values are redacted before the
+    payload is written out as JSON (an object payload always, a payload that is JSON text when that finds more),
+    and the written text is redacted again as a whole. Only the start of the payload is read (the preview keeps
+    120 characters), so a large tool output is not scanned or copied a second time."""
+    direct = _redact(payload_str[:_PREVIEW_REDACT_CHARS]) or ""
+    source: Optional[str] = None
+    is_obj = isinstance(raw_payload, (dict, list))
+    try:
+        if is_obj:
+            source = _redacted_json_head(raw_payload)
+        elif (isinstance(raw_payload, str) and len(payload_str) <= _PREVIEW_REDACT_CHARS
+              and re.match(r"\s*[{[]", payload_str)):
+            source = _redacted_json_head(json.loads(payload_str))
+    except (ValueError, TypeError, RecursionError):
+        source = None
+    if source is None:
+        return direct
+    walked = _redact(source[:_PREVIEW_REDACT_CHARS]) or ""
+    return walked if is_obj or walked.count("[REDACTED_") > direct.count("[REDACTED_") else direct
+
+
 from ._safe_io import open_regular  # noqa: E402
 from .stats import zn_home  # noqa: E402  (one rule for the state folder: ~/.zn or ZN_HOME)
 
@@ -67,10 +155,18 @@ def _open_ledger_fd(file_path: str, create: bool = True) -> int:
     it is missing). With create=True it is created exclusively. The caller closes the descriptor."""
     # O_BINARY (Windows only): no \n -> \r\n translation, so the ledger and its exports are the same bytes everywhere.
     # O_NONBLOCK, then a check: a pipe or a device at the log path is refused, not written.
-    flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    # O_NOFOLLOW (Linux, macOS): a symlink planted at the log path is refused, not followed. Windows has no
+    # such flag (getattr gives 0 there), so the open stays as it was. (O_CREAT | O_EXCL never follows one either.)
+    flags = (os.O_RDWR | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
     if create:
         flags |= os.O_CREAT | os.O_EXCL
-    fd = os.open(file_path, flags, 0o600)
+    try:
+        fd = os.open(file_path, flags, 0o600)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+            raise _symlink_error(file_path) from None
+        raise
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -81,6 +177,20 @@ def _open_ledger_fd(file_path: str, create: bool = True) -> int:
     except BaseException:
         os.close(fd)
         raise
+
+
+def _symlink_error(file_path: str) -> OSError:
+    return OSError(
+        errno.ELOOP,
+        f"{file_path} is a symbolic link, and zn does not write the evidence log through a link. "
+        "Remove the link and zn creates a regular log there",
+    )
+
+
+def _refuse_symlinked_log(file_path: str) -> None:
+    """Early, friendly check; the O_NOFOLLOW open in _open_ledger_fd is what enforces it."""
+    if os.path.islink(file_path):
+        raise _symlink_error(file_path)
 
 
 def _open_for_append(file_path: str) -> TextIO:
@@ -600,6 +710,7 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
     try:
         _ensure_dir(file_path)
         token = _acquire_lock(lock_path, lock_wait)
+        _refuse_symlinked_log(file_path)
         # One descriptor for the whole step: the last hash is read from it and the record is
         # appended to it. With two opens of the path, a file swapped in between would take the
         # record while the hash came from the other file, and verify would report a broken chain.
@@ -686,7 +797,7 @@ def _build_record(event: Dict[str, Any], prev_hash: str) -> Dict[str, Any]:
         "tool_name": event.get("tool_name") or event.get("tool") or "unknown",
         "payload_sha256": payload_sha256,
         # Redact the full payload first, then cut, so a secret straddling the cut is not leaked.
-        "payload_preview": (_redact(payload_str) or "")[:120],
+        "payload_preview": _preview_of(payload_raw, payload_str)[:120],
         "verdict": event.get("verdict") or "allow",
         "rule": event.get("rule") or None,
         "reason": event.get("reason") or None,

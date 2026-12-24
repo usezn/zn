@@ -263,6 +263,20 @@ function makeTeamOps(ctx) {
    * that was snapshotted. Returns false when nothing was applied, else {value: what fn returned}. `after(team, value)`
    * runs in the same section once the vault is saved (the readable copies go there).
    */
+  /**
+   * recordVersions(tt) -> bool: write the audit record of the policy versions applied while the log could not be
+   * written (`tt.unrecorded`), oldest first. False while any is still waiting.
+   */
+  function recordVersions(tt) {
+    const list = Array.isArray(tt.unrecorded) ? tt.unrecorded.filter((n) => Number.isSafeInteger(n) && n > 0) : [];
+    while (list.length) {
+      try { writeAudit({ mode: 'set', decision: 'allow', reason: 'org_policy_v' + list[0] }); } catch { break; }
+      list.shift();
+    }
+    if (list.length) tt.unrecorded = list; else delete tt.unrecorded;
+    return list.length === 0;
+  }
+
   async function updateTeam(fn, snap, after) {
     return state.serial(async () => {
       const s = await state.loadSecrets();
@@ -490,6 +504,8 @@ function makeTeamOps(ctx) {
       }
       return state.serial(async () => {
         const s = await state.loadSecrets();
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ mode: 'set', decision: 'allow', reason: current ? 'team_rejoined' : 'team_joined' });
         s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
         s.team = {
           gen: s.teamGen,
@@ -503,7 +519,6 @@ function makeTeamOps(ctx) {
           // The join dialog listed the status report: that is the consent for it (see ops.teamStatusReport for older joins).
           status_report: { accepted: true, accepted_at: new Date().toISOString(), via: 'join' },
         };
-        writeAudit({ mode: 'set', decision: 'allow', reason: current ? 'team_rejoined' : 'team_joined' });
         await state.saveSecrets();
         markMembership(s.team.org);
         mirror(s.team);
@@ -539,35 +554,42 @@ function makeTeamOps(ctx) {
         const s = await state.loadSecrets();
         if (!s.team) return { left: null, pending_files: removeLocalCopies() };
         if (!sameMembership(s.team, snap)) throw znError(CODES.POLICY_DENIED, 'the organization membership changed while leaving; run `zn team leave` again');
-        delete s.team;
-        markMembership(null);
-        s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
-        delete s.orgApprovals;
-        writeAudit({ mode: 'remove', decision: 'allow', reason: 'team_left' });
         let revocation = { status: 'done', reason: told.done ? told.reason : null };
         let rec = null;
+        let list = null;
+        let dropped = [];
+        const at = new Date().toISOString();
         if (!told.done) {
-          const at = new Date().toISOString();
           rec = {
             org: t.org, org_name: t.org_name || null, install_id: t.install_id, api_base: t.api_base, install_token: t.install_token,
             since: at, last_try_at: at, last_error: printable(told.error, 200) || 'unknown', tries: 1,
             next_try_at: told.retryAfterSeconds ? new Date(Date.now() + told.retryAfterSeconds * 1000).toISOString() : null,
           };
-          const list = pendingList(s).filter((r) => !sameRevocation(r, rec));
+          list = pendingList(s).filter((r) => !sameRevocation(r, rec));
           list.push(rec);
           // The oldest records beyond the limit are dropped, but never silently: one audit record each, and a
           // warning in `zn team status` (revocations_dropped) for as long as a retry could have lasted.
-          const dropped = list.length > MAX_PENDING_REVOCATIONS ? list.splice(0, list.length - MAX_PENDING_REVOCATIONS) : [];
+          dropped = list.length > MAX_PENDING_REVOCATIONS ? list.splice(0, list.length - MAX_PENDING_REVOCATIONS) : [];
+          revocation = { status: 'pending', since: at, error: rec.last_error, give_up_at: new Date(Date.parse(at) + REVOCATION_GIVE_UP_MS).toISOString() };
+        }
+        // The audit records come first, in one write: a refused append leaves the vault and the log as they were.
+        writeAudit(
+          { mode: 'remove', decision: 'allow', reason: 'team_left' },
+          ...dropped.map(() => ({ mode: 'remove', decision: 'error', reason: 'team_revocation_dropped' })),
+          ...(rec ? [{ mode: 'set', decision: 'error', reason: 'team_revocation_pending' }] : []),
+        );
+        delete s.team;
+        markMembership(null);
+        s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
+        delete s.orgApprovals;
+        if (rec) {
           s.pendingRevocations = list;
           if (dropped.length) {
             const prev = s.revocationsDropped && Number.isInteger(s.revocationsDropped.count) && Number.isFinite(Date.parse(s.revocationsDropped.last_at)) &&
               Date.now() - Date.parse(s.revocationsDropped.last_at) <= REVOCATION_GIVE_UP_MS ? s.revocationsDropped.count : 0;
             const last = dropped[dropped.length - 1];
             s.revocationsDropped = { count: prev + dropped.length, last_at: at, last_org: last.org || null, last_install_id: last.install_id || null };
-            for (let i = 0; i < dropped.length; i += 1) writeAudit({ mode: 'remove', decision: 'error', reason: 'team_revocation_dropped' });
           }
-          writeAudit({ mode: 'set', decision: 'error', reason: 'team_revocation_pending' });
-          revocation = { status: 'pending', since: at, error: rec.last_error, give_up_at: new Date(Date.parse(at) + REVOCATION_GIVE_UP_MS).toISOString() };
         }
         await state.saveSecrets();
         return { rec, out: { left: t.org, install_id: t.install_id, pending_files: removeLocalCopies(), revocation } };
@@ -620,9 +642,10 @@ function makeTeamOps(ctx) {
         finalReport = await sendFinalStatusReport(snap);
       }
       const r = await updateTeam((tt) => {
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ mode: 'set', decision: 'allow', reason: action === 'accept' ? 'team_status_report_on' : 'team_status_report_off' });
         if (action === 'accept') tt.status_report = { accepted: true, accepted_at: new Date().toISOString(), via: 'accept' };
         else delete tt.status_report;
-        writeAudit({ mode: 'set', decision: 'allow', reason: action === 'accept' ? 'team_status_report_on' : 'team_status_report_off' });
       }, snap);
       if (!r) throw znError(CODES.POLICY_DENIED, 'the organization membership changed meanwhile; run the command again');
       return { on: action === 'accept', org: t.org, org_name: t.org_name || null, ...(finalReport ? { final_report: finalReport } : {}) };
@@ -714,6 +737,7 @@ function makeTeamOps(ctx) {
       const stale = () => ({ policy: { status: 'stale' }, upload: null });
       const out = { policy: null, upload: null };
       const held = await policyState();
+      let unrecorded = false;
       try {
         const r = await api.getPolicy({ etag: held.state === 'active' ? held.etag : undefined });
         if (isClosed()) return { policy: { status: 'stopped' }, upload: null };
@@ -722,7 +746,7 @@ function makeTeamOps(ctx) {
         // The answer belongs to the membership that asked; if this machine left, rejoined or changed token meanwhile, drop it.
         if (!(await isCurrent())) return stale();
         if (r.status === 304) {
-          if (!(await updateTeam((tt) => { if (tt.policy) tt.policy.fetched_at = new Date().toISOString(); }, snap, () => policy.touchCache(state.opts)))) return stale();
+          if (!(await updateTeam((tt) => { if (tt.policy) tt.policy.fetched_at = new Date().toISOString(); unrecorded = !recordVersions(tt); }, snap, () => policy.touchCache(state.opts)))) return stale();
           out.policy = { status: 'current', version: held.version };
         } else if (r.status === 404) {
           out.policy = { status: 'none' };
@@ -731,7 +755,6 @@ function makeTeamOps(ctx) {
           let v = policy.verifyEnvelope(r.body, t.pin, { org: t.org, ...heldFloor(t.policy) });
           let applied = false;
           let rec = null;
-          let newVersion = false;
           let lifted = null;
           if (v.ok) {
             rec = { envelope: r.body, etag: typeof r.etag === 'string' && r.etag.length <= 200 ? r.etag : null, version: v.policy.version, digest: policy.digestOf(v.policy), fetched_at: new Date().toISOString() };
@@ -749,24 +772,43 @@ function makeTeamOps(ctx) {
               const change = isNew ? (prevPolicy ? changes.changeRecord(prevPolicy, v.policy, rec.fetched_at) : null) : ((tt.policy && tt.policy.change) || null);
               if (change) rec.change = change; else delete rec.change;
               if (!isNew && tt.policy && Number.isSafeInteger(tt.policy.change_shown)) rec.change_shown = tt.policy.change_shown;
+              if (isNew) {
+                // A version that lifts something, or that replaces a held policy that does not verify (every secret is
+                // blocked then), applies only once its audit records are written, together: a refused append leaves the vault as
+                // it was, and the next sync downloads the version again. Any other version applies at once, and a
+                // record that cannot be written now is written by a later sync.
+                if (change || (tt.policy && !prevPolicy)) {
+                  try {
+                    writeAudit(
+                      { mode: 'set', decision: 'allow', reason: 'org_policy_v' + v.policy.version },
+                      ...(change ? [{ mode: 'set', decision: 'allow', reason: 'org_policy_lifted:v' + change.from + '-v' + change.to + ':n' + change.count }] : []),
+                    );
+                  } catch {
+                    return { error: 'the audit log could not be written, so version ' + v.policy.version + ' was not applied and the policy this machine already had stays' };
+                  }
+                } else {
+                  tt.unrecorded = (Array.isArray(tt.unrecorded) ? tt.unrecorded : []).concat(v.policy.version);
+                }
+              }
+              unrecorded = !recordVersions(tt);
               tt.policy = rec;
-              return { ok: true, isNew, lifted: isNew ? change : null };
+              return { ok: true, lifted: isNew ? change : null };
             }, snap, (tt, res) => {
               if (res && res.ok) policy.writeCache(rec.envelope, rec.etag, Object.assign({}, state.opts, { change: rec.change }));
             });
             if (!w) return stale();
-            if (w.value && w.value.ok) { applied = true; newVersion = w.value.isNew; lifted = w.value.lifted; } else v = { ok: false, error: (w.value && w.value.error) || 'the policy could not be applied' };
+            if (w.value && w.value.ok) { applied = true; lifted = w.value.lifted; } else v = { ok: false, error: (w.value && w.value.error) || 'the policy could not be applied' };
           }
           if (applied) {
             out.policy = { status: 'updated', version: v.policy.version };
             if (lifted) out.policy.lifted = lifted.count;
-            if (newVersion) writeAudit({ mode: 'set', decision: 'allow', reason: 'org_policy_v' + v.policy.version });
-            if (lifted) writeAudit({ mode: 'set', decision: 'allow', reason: 'org_policy_lifted:v' + lifted.from + '-v' + lifted.to + ':n' + lifted.count });
           } else {
             out.policy = { status: 'rejected', error: v.error };
-            writeAudit({ mode: 'set', decision: 'deny', reason: 'policy:rejected' });
+            // The refusal stands whether or not it can be recorded.
+            try { writeAudit({ mode: 'set', decision: 'deny', reason: 'policy:rejected' }); } catch { /* reported in the sync result */ }
           }
         }
+        if (unrecorded && out.policy.status !== 'rejected') out.policy.unrecorded = true;
         if (t.revoked_at) await updateTeam((tt) => { tt.revoked_at = null; }, snap);
       } catch (err) {
         if (err && err.status === 402) {
@@ -840,9 +882,10 @@ function makeTeamOps(ctx) {
       }, { secret: name, mode: 'set', reason: 'org_open' });
       return state.serial(async () => {
         const s = await state.loadSecrets();
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ secret: name, mode: 'set', decision: 'ask:yes', reason: 'org_open_host' });
         if (!s.orgApprovals || typeof s.orgApprovals !== 'object') s.orgApprovals = {};
         s.orgApprovals[approvalKey(t.org, name, kind, value)] = { ts: new Date().toISOString(), version: st.version };
-        writeAudit({ secret: name, mode: 'set', decision: 'ask:yes', reason: 'org_open_host' });
         await state.saveSecrets();
         return true;
       });
@@ -918,8 +961,9 @@ function makeTeamOps(ctx) {
       if (!ok) {
         const lastAlert = prev && prev.alerted_at ? Date.parse(prev.alerted_at) : 0;
         if (!prev || prev.ok || !(Date.now() - lastAlert < ALERT_EVERY_MS)) {
-          next.alerted_at = at;
-          writeAudit({ mode: 'set', decision: 'error', reason: 'team_sync_failed' });
+          // Without its record the alert is tried again on the next failure; the problems are kept either way.
+          next.alerted_at = null;
+          try { writeAudit({ mode: 'set', decision: 'error', reason: 'team_sync_failed' }); next.alerted_at = at; } catch { /* kept in last_sync */ }
         } else {
           next.alerted_at = prev.alerted_at;
         }

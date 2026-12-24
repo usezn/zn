@@ -5,7 +5,8 @@
 const path = require('path');
 
 function outsideRel(rel, p = path) {
-  return rel === '..' || rel.startsWith('..' + p.sep) || p.isAbsolute(rel);
+  // On Windows a forward slash also separates segments, so `../x` leaves the base there too.
+  return rel === '..' || rel.startsWith('..' + p.sep) || (p.sep === '\\' && rel.startsWith('../')) || p.isAbsolute(rel);
 }
 
 module.exports = { outsideRel };

@@ -29,7 +29,7 @@ const fs = require('fs');
 const path = require('path');
 
 /** The cache folder: ~/.zn/cache/compile in the account's own home, or null when that home cannot be read. `zn` (tests only) is that ~/.zn. */
-function cacheRoot(zn = require('./stats').userHome()) {
+function cacheRoot(zn = require('./user-home').userHome()) {
   return typeof zn === 'string' && zn ? path.join(path.resolve(zn), 'cache', 'compile') : null;
 }
 

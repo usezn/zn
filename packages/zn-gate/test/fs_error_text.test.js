@@ -42,7 +42,7 @@ test('ZN_VERBOSE shows the code; humanError and the unlock hint use the plain te
   assert.match(messageWithUnlockHint(sys('ENOTDIR', '/x/.zn/run')), /is a file where a folder should be/);
 });
 
-test('a settings file that cannot be read is not called a parse error', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) }, (t) => {
+test('a settings file that cannot be read is not called a parse error', { skip: (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) && 'needs POSIX file permissions, and not root (root reads any file)' }, (t) => {
   const home = tempDir(t, 'zn-fserr-');
   const dir = path.join(home, '.claude');
   fs.mkdirSync(dir);
@@ -58,4 +58,19 @@ test('a settings file that cannot be read is not called a parse error', { skip: 
       return true;
     });
   } finally { fs.chmodSync(file, 0o600); }
+});
+
+test('a write that fails names the file, not the temporary file next to it', (t) => {
+  const { writeFileAtomic } = require('../lib/safe-write');
+  const dir = tempDir(t, 'zn-write-name-');
+  const file = path.join(dir, 'missing', 'stats.json');
+  // More than one write: the part of the name that changes must be readable every time.
+  for (let i = 0; i < 50; i++) {
+    let err = null;
+    try { writeFileAtomic(file, 'x'); } catch (e) { err = e; }
+    assert.equal(err && err.code, 'ENOENT');
+    const text = fsErrorText(err, null, {});
+    assert.ok(text.includes(file), text);
+    assert.doesNotMatch(text, /zn-tmp/, text);
+  }
 });

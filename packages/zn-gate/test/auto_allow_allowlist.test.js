@@ -58,9 +58,9 @@ test('cat, head, tail, diff and grep read ordinary files and ask for anything el
   // A missing file of an unknown name asks too; a missing ordinary file stays allowed (it only fails).
   assert.equal(autoAllow.isReadOnlyCommand(withBin('cat missing.xyz'), cwd), false);
   assert.equal(autoAllow.isReadOnlyCommand(withBin('cat missing.js'), cwd), true);
-  // Without a project folder the names are still judged.
+  // Without a project folder nothing is allowed, whatever the name.
   assert.equal(autoAllow.isReadOnlyCommand(withBin('cat data.bin')), false);
-  assert.equal(autoAllow.isReadOnlyCommand(withBin('cat index.js')), true);
+  assert.equal(autoAllow.isReadOnlyCommand(withBin('cat index.js')), false);
 });
 
 test('a symbolic link with an ordinary name to a file with an unknown name asks, and the grep pattern is not a file name', { skip }, (t) => {

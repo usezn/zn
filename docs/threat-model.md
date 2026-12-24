@@ -87,7 +87,7 @@ way to read a file. The point is that the agent's normal tools do not hand
 values to the model. The hooks also block the agent's file tools and shell
 commands from writing `~/.zn` and the agents' own hook and plugin settings:
 the files (`.claude/settings*.json`, `.codex/` files, `.cursor/hooks.json`, the
-OpenCode plugin and `opencode.json`, Antigravity's hook and settings files, ZCode's `config.json` and Gemini CLI's settings files;
+OpenCode plugin and `opencode.json`, Antigravity's hook, settings and MCP configuration files, ZCode's `config.json` and Gemini CLI's settings files;
 see "Google Antigravity" and "Experimental adapters" below) and the directories that hold them
 (`~/.claude`, `~/.codex`, `~/.cursor`, `~/.config/opencode`, the same in the
 project, and the locations `CODEX_HOME`, `OPENCODE_CONFIG`,
@@ -150,13 +150,13 @@ project). It adds a hook that runs before each tool call.
   repair step instead, also with exit 0 (see [compat.md](compat.md)). This is checked in tests on macOS and Linux (the runner, the launcher script and the project guard); the Windows PowerShell scripts are written to exit 0 in the same way, but our tests do not run them. If zn cannot write its answer to stdout at all (for example the agent closed the pipe), no deny can be sent: zn then exits non-zero, and by the documentation Antigravity may let the call run, because it has no other block that zn could use.
 - **Which configuration files the agent cannot edit:** the rule described
   under "What zn does not protect against" (the hooks refuse writes to the
-  agents' hook and plugin settings) covers three Antigravity files:
-  `.agents/hooks.json` in a project, `~/.gemini/config/hooks.json`, and
-  `~/.gemini/antigravity-cli/settings.json`. The same limits as above apply:
+  agents' hook and plugin settings) covers these Antigravity files:
+  `.agents/hooks.json` in a project, `~/.gemini/config/hooks.json`,
+  `~/.gemini/antigravity-cli/settings.json`, and Antigravity's MCP configuration
+  (`.agents/mcp_config.json`, `~/.gemini/config/mcp_config.json` and
+  `~/.gemini/antigravity/mcp_config.json`). The same limits as above apply:
   a write the hooks cannot read as a word of the command is not seen.
-- **Not covered by that rule:** Antigravity's MCP configuration
-  (`.agents/mcp_config.json`, `~/.gemini/antigravity/mcp_config.json` and
-  `~/.gemini/config/mcp_config.json`), and the other files in a project's
+- **Not covered by that rule:** the other files in a project's
   `.agents` folder (rules and workflows). Only the folder itself, its
   `hooks.json` and changes to the folder's path are treated as protected.
   The directories `~/.gemini` and `~/.gemini/antigravity-cli` are not
@@ -511,10 +511,10 @@ Three features are off by default. Each one helps in a narrow case and has limit
 
 An optional setting lets zn-gate answer "yes" to a small set of Bash commands that only read inside your project, so Claude Code asks you less. See [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md) for the full list.
 
-- **What it covers.** Plain calls of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep`, `egrep`, `fgrep` and `echo`, written with their full system path, on macOS and Linux, in Claude Code only. It is off by default and only `hooks.autoAllow: true` in your own `~/.zn/config.json` turns it on; a project file, an environment variable or the agent cannot.
+- **What it covers.** Plain calls of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep` and `echo`, written with their full system path, on macOS and Linux, in Claude Code only. It is off by default and only `hooks.autoAllow: true` in your own `~/.zn/config.json` turns it on; a project file, an environment variable or the agent cannot.
 - **What it does not do.** It never blocks and never changes a command, and it never skips zn-gate's normal `PreToolUse` checks: the call must pass them with nothing to report before any "yes" is given. What a command prints is still scrubbed by the `PostToolUse` hook as usual.
 - **Known limits.**
-  - Content readers (`cat`, `head`, `tail`, `diff`, `grep`, `egrep`, `fgrep`) read only files with an ordinary name or extension. Names that look like credentials, keys, settings, dumps or backups ask, but the check judges names, not contents: a secret in a file with a harmless name can be printed.
+  - Content readers (`cat`, `head`, `tail`, `diff`, `grep`) read only files with an ordinary name or extension. Names that look like credentials, keys, settings, dumps or backups ask, but the check judges names, not contents: a secret in a file with a harmless name can be printed.
   - `ls` shows names and sizes without reading content, so only the protected-name check applies to it.
   - A hard link inside the project to a file outside it asks, because that file has more than one link. A link created or changed between the check and the run is not seen: low risk.
   - A session started in your home folder or a folder above it asks for everything.
@@ -537,8 +537,15 @@ An optional setting lets zn-gate answer "yes" to a small set of Bash commands th
   post-tool check answers before that. It has its own deadline for each agent
   (the hook timeout zn installs minus 5 seconds: 10 s for Claude Code and
   Copilot, 15 s for OpenCode, 25 s for Codex and Cursor) and these limits per
-  output: 8 MiB of text, 1,000 different secret values, and 32 MiB read from
-  stdin. When a limit is reached, the part zn did not check is replaced by a
+  output: 8 MiB of plain text, 1,000 different secret values, and 32 MiB read
+  from stdin. Text that takes longer to check reaches the first limit sooner:
+  about 5 MiB of a normal colored log, about 1 MiB of text that has both
+  terminal color codes and JSON escapes, and less when a colored text has
+  invisible characters (some emoji do) or when the text is mostly color codes or
+  mostly values to mask. In a result made of many strings each one counts as at
+  least 80 characters more than it has, and an MCP result with more than 100,000
+  values is withheld whole.
+  When a limit is reached, the part zn did not check is replaced by a
   fixed notice ("output withheld because it is too large to check for secrets
   in time") through the agent's own way of replacing output, and the agent is
   told to ask for a smaller output. It is not passed on and it is not a plain
@@ -589,6 +596,26 @@ An optional setting lets zn-gate answer "yes" to a small set of Bash commands th
   `node_modules` folder, and trusts nothing it cannot resolve. The comparison is by path text after the links are followed, so a program
   reached through an 8.3 short name of the project folder is not recognised as inside it. A user install (`zn hooks install <agent>` without `--project`) names its
   Node.js and runner by full path and is not affected.
+- **Which files a `find` command can reach.** The agent hooks work out whether a `find` can match zn's own files in `~/.zn`,
+  and refuse one that would delete or change them, or read the vault's key files by name. To do that, zn looks at the disk to
+  see where the links in the starting folder lead, and lists one folder when the start has a wildcard, so a network folder
+  that does not answer can delay the hook. The check reads the text of a command before it runs, so it cannot decide every
+  case. These are decided by the other rules only:
+  - a `find` whose starting folder zn cannot work out from the text, such as an unknown variable, or a folder entered with
+    `cd -` or through a wildcard that names a link, unless the command names zn's files;
+  - a list of files that is saved to a file and used by a later command or by a script;
+  - reading: it is refused only when the command plainly names the vault's key files, so a `find` that prints other files of
+    zn, or every file it matches, is allowed, like a recursive `grep`;
+  - a `find` told to follow links, when a link below its starting folder leads to `~/.zn`;
+  - a path to zn's files written in a form that the hooks do not recognise in other commands either;
+  - a path to zn's files that the text only shows in parts, which a function or another program such as `sed` puts together;
+  - a path that does not spell out the name `.zn` after a part zn cannot work out, such as a wildcard after a variable;
+  - a program other than `sudo`, `env` and `doas` that changes the working folder before it runs `find`;
+  - a program that changes the working folder before it runs a shell or another command, other than `env -C` written plainly;
+  - a variable without quotes given as the value of a `find` option, which could hold more options;
+  - a command that hides the word `find`, `cd` or the name of the shell, for example behind an alias, a variable or a pattern in a path, or that reaches a
+    shell as text: through a here-string, through `echo`, or with its folder in the parameters of `sh -c`;
+  - other tools that search or synchronise folders, such as `fd`, `locate` or `rsync --delete`.
 - **Auto-allow refuses when the agent's settings set startup variables.** The experimental auto-allow of read-only `Bash` commands runs a program by its full system path, but a variable such as `LD_PRELOAD`, `BASH_ENV` or `NODE_OPTIONS` in the `env` of the account's or the project's Claude Code settings would still change how that program starts. When any of those settings files (the account's, and `.claude/settings.json` and `.claude/settings.local.json` in the session folder or above it) names such a variable, or cannot be read or parsed, zn gives no answer and Claude Code asks as it always does. The values are not judged.
 - **A preloaded library cannot be undone by the hook (accepted limit).** `LD_PRELOAD`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES` and the
   other loader variables listed in `lib/loader-env.js` make the dynamic loader load a library into the shell that runs a hook

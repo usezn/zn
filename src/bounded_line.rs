@@ -357,4 +357,333 @@ mod tests {
         assert_eq!(reply["id"], serde_json::Value::Null);
         assert_eq!(reply["error"]["code"], -32600);
     }
+
+    /// A reader that hands out at most `cap` bytes per read, so the limit is tested across buffer edges.
+    fn reader(data: &[u8], cap: usize) -> BufReader<&[u8]> {
+        BufReader::with_capacity(cap, data)
+    }
+
+    #[tokio::test]
+    async fn a_limit_of_zero_keeps_only_empty_lines() {
+        let mut r = reader(b"\nx\n\ny", 8);
+        assert_eq!(
+            read_line_bounded(&mut r, 0).await.unwrap(),
+            BoundedLine::Line(String::new())
+        );
+        assert!(matches!(
+            read_line_bounded(&mut r, 0).await.unwrap(),
+            BoundedLine::TooLong(_)
+        ));
+        assert_eq!(
+            read_line_bounded(&mut r, 0).await.unwrap(),
+            BoundedLine::Line(String::new())
+        );
+        // The last line has no newline and is one byte over a limit of zero.
+        assert!(matches!(
+            read_line_bounded(&mut r, 0).await.unwrap(),
+            BoundedLine::TooLong(_)
+        ));
+        assert_eq!(
+            read_line_bounded(&mut r, 0).await.unwrap(),
+            BoundedLine::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn a_huge_limit_does_not_overflow() {
+        for max in [
+            u32::MAX as usize,
+            u32::MAX as usize + 1,
+            usize::MAX / 2,
+            usize::MAX,
+        ] {
+            let mut r = reader(b"abc\ndef", 2);
+            assert_eq!(
+                read_line_bounded(&mut r, max).await.unwrap(),
+                BoundedLine::Line("abc".into())
+            );
+            assert_eq!(
+                read_line_bounded(&mut r, max).await.unwrap(),
+                BoundedLine::Line("def".into())
+            );
+            assert_eq!(
+                read_line_bounded(&mut r, max).await.unwrap(),
+                BoundedLine::Eof
+            );
+        }
+    }
+
+    /// The limit must hold when the line, its newline or the limit itself falls on a buffer edge.
+    #[tokio::test]
+    async fn the_limit_holds_at_every_buffer_size() {
+        for cap in 1..=12 {
+            let mut r = reader(b"abcd\nabcde\nabcde\r\nabcd", cap);
+            assert_eq!(
+                read_line_bounded(&mut r, 4).await.unwrap(),
+                BoundedLine::Line("abcd".into()),
+                "cap {cap}"
+            );
+            assert!(
+                matches!(
+                    read_line_bounded(&mut r, 4).await.unwrap(),
+                    BoundedLine::TooLong(_)
+                ),
+                "cap {cap}"
+            );
+            assert!(
+                matches!(
+                    read_line_bounded(&mut r, 4).await.unwrap(),
+                    BoundedLine::TooLong(_)
+                ),
+                "cap {cap}"
+            );
+            // At the limit with no newline at the end of the input.
+            assert_eq!(
+                read_line_bounded(&mut r, 4).await.unwrap(),
+                BoundedLine::Line("abcd".into()),
+                "cap {cap}"
+            );
+            assert_eq!(
+                read_line_bounded(&mut r, 4).await.unwrap(),
+                BoundedLine::Eof,
+                "cap {cap}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_oversized_line_ending_in_crlf_does_not_swallow_the_next_line() {
+        for cap in [1, 3, 64] {
+            let mut r = reader(b"abcdefgh\r\nok\r\n", cap);
+            assert!(matches!(
+                read_line_bounded(&mut r, 4).await.unwrap(),
+                BoundedLine::TooLong(_)
+            ));
+            assert_eq!(
+                read_line_bounded(&mut r, 4).await.unwrap(),
+                BoundedLine::Line("ok".into()),
+                "cap {cap}"
+            );
+        }
+    }
+
+    /// The limit counts bytes, not characters.
+    #[tokio::test]
+    async fn the_limit_counts_bytes_not_characters() {
+        // "é" is 2 bytes, the grinning-face emoji is 4.
+        let cases: [(&str, usize, bool); 8] = [
+            ("é", 2, true),
+            ("é", 1, false),
+            ("éé", 4, true),
+            ("éé", 3, false),
+            ("\u{1F600}", 4, true),
+            ("\u{1F600}", 3, false),
+            ("a\u{1F600}", 4, false),
+            ("a\u{1F600}", 5, true),
+        ];
+        for (text, max, kept) in cases {
+            for cap in [1, 2, 3, 64] {
+                let mut input = text.as_bytes().to_vec();
+                input.push(b'\n');
+                let mut r = reader(&input, cap);
+                let got = read_line_bounded(&mut r, max).await.unwrap();
+                if kept {
+                    assert_eq!(got, BoundedLine::Line(text.into()), "{text:?} max {max}");
+                } else {
+                    assert!(matches!(got, BoundedLine::TooLong(_)), "{text:?} max {max}");
+                }
+                assert_eq!(
+                    read_line_bounded(&mut r, max).await.unwrap(),
+                    BoundedLine::Eof
+                );
+            }
+        }
+    }
+
+    /// A multi-byte character that arrives in several reads is decoded whole, not replaced.
+    #[tokio::test]
+    async fn a_character_split_across_reads_is_decoded_whole() {
+        for cap in [1, 2, 3] {
+            let mut r = reader("é\u{1F600}x\n".as_bytes(), cap);
+            assert_eq!(
+                read_line_bounded(&mut r, 64).await.unwrap(),
+                BoundedLine::Line("é\u{1F600}x".into()),
+                "cap {cap}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_is_replaced_and_does_not_fail() {
+        let mut r = reader(b"a\xffb\n\xc3\n", 4);
+        assert_eq!(
+            read_line_bounded(&mut r, 16).await.unwrap(),
+            BoundedLine::Line("a\u{FFFD}b".into())
+        );
+        // A lone lead byte at the end of a line.
+        assert_eq!(
+            read_line_bounded(&mut r, 16).await.unwrap(),
+            BoundedLine::Line("\u{FFFD}".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_head_of_an_oversized_line_is_capped_at_head_bytes() {
+        for (len, expect) in [
+            (HEAD_BYTES - 1, HEAD_BYTES - 1),
+            (HEAD_BYTES, HEAD_BYTES),
+            (HEAD_BYTES + 1, HEAD_BYTES),
+            (3 * HEAD_BYTES + 5, HEAD_BYTES),
+        ] {
+            for cap in [7, 4096, 64 * 1024] {
+                let mut input = vec![b'a'; len];
+                input.push(b'\n');
+                let mut r = reader(&input, cap);
+                match read_line_bounded(&mut r, 10).await.unwrap() {
+                    BoundedLine::TooLong(head) => {
+                        assert_eq!(head.len(), expect, "len {len} cap {cap}")
+                    }
+                    other => panic!("expected TooLong, got {other:?}"),
+                }
+            }
+        }
+        // A line of exactly HEAD_BYTES at a limit of HEAD_BYTES is kept whole.
+        let mut input = vec![b'a'; HEAD_BYTES];
+        input.push(b'\n');
+        let mut r = reader(&input, 100);
+        assert_eq!(
+            read_line_bounded(&mut r, HEAD_BYTES).await.unwrap(),
+            BoundedLine::Line("a".repeat(HEAD_BYTES))
+        );
+    }
+
+    /// The head can end in the middle of a character; the reply must still be valid JSON.
+    #[tokio::test]
+    async fn a_head_cut_inside_a_character_still_gives_a_reply() {
+        let mut input = b"a".to_vec();
+        input.extend("é".repeat(3000).as_bytes());
+        input.push(b'\n');
+        let mut r = reader(&input, 4096);
+        let BoundedLine::TooLong(head) = read_line_bounded(&mut r, 10).await.unwrap() else {
+            panic!("expected TooLong");
+        };
+        assert_eq!(head.len(), HEAD_BYTES);
+        assert!(
+            std::str::from_utf8(&head).is_err(),
+            "the cut is mid-character"
+        );
+        let reply = reply_of(&head);
+        assert_eq!(reply["id"], serde_json::Value::Null);
+        assert_eq!(reply["error"]["code"], -32600);
+    }
+
+    #[test]
+    fn an_empty_head_gives_a_reply_with_a_null_id() {
+        let reply = reply_of(b"");
+        assert_eq!(reply["id"], serde_json::Value::Null);
+        assert_eq!(reply["jsonrpc"], "2.0");
+    }
+
+    #[tokio::test]
+    async fn empty_input_and_empty_lines() {
+        let mut r = reader(b"", 8);
+        assert_eq!(
+            read_line_bounded(&mut r, 4).await.unwrap(),
+            BoundedLine::Eof
+        );
+        for input in [&b"\n"[..], b"\r\n", b"\r"] {
+            let mut r = reader(input, 8);
+            assert_eq!(
+                read_line_bounded(&mut r, 4).await.unwrap(),
+                BoundedLine::Line(String::new()),
+                "{input:?}"
+            );
+            assert_eq!(
+                read_line_bounded(&mut r, 4).await.unwrap(),
+                BoundedLine::Eof,
+                "{input:?}"
+            );
+        }
+        let mut r = reader(b"\n\n\n", 2);
+        for _ in 0..3 {
+            assert_eq!(
+                read_line_bounded(&mut r, 4).await.unwrap(),
+                BoundedLine::Line(String::new())
+            );
+        }
+        assert_eq!(
+            read_line_bounded(&mut r, 4).await.unwrap(),
+            BoundedLine::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn very_many_tiny_lines_are_all_read() {
+        const N: usize = 200_000;
+        let input = "x\n".repeat(N);
+        let mut r = reader(input.as_bytes(), 4096);
+        let mut n = 0;
+        loop {
+            match read_line_bounded(&mut r, 1).await.unwrap() {
+                BoundedLine::Line(l) => {
+                    assert_eq!(l, "x");
+                    n += 1;
+                }
+                BoundedLine::Eof => break,
+                BoundedLine::TooLong(_) => panic!("a one byte line is within a limit of 1"),
+            }
+        }
+        assert_eq!(n, N);
+    }
+
+    /// Oversized lines between tiny ones neither stop the stream nor leak into the next line.
+    #[tokio::test]
+    async fn tiny_and_oversized_lines_alternate() {
+        let mut input = Vec::new();
+        for _ in 0..1000 {
+            input.extend_from_slice(b"ok\nabcdefghij\n");
+        }
+        let mut r = reader(&input, 5);
+        for _ in 0..1000 {
+            assert_eq!(
+                read_line_bounded(&mut r, 8).await.unwrap(),
+                BoundedLine::Line("ok".into())
+            );
+            assert!(matches!(
+                read_line_bounded(&mut r, 8).await.unwrap(),
+                BoundedLine::TooLong(_)
+            ));
+        }
+        assert_eq!(
+            read_line_bounded(&mut r, 8).await.unwrap(),
+            BoundedLine::Eof
+        );
+    }
+
+    #[test]
+    fn the_size_label_at_unit_boundaries() {
+        for (max, label) in [
+            (0, "0 bytes".to_string()),
+            (1, "1 bytes".to_string()),
+            (1023, "1023 bytes".to_string()),
+            (1024, "1 KiB".to_string()),
+            (1025, "1025 bytes".to_string()),
+            (1536, "1536 bytes".to_string()),
+            (1024 * 1024 - 1024, "1023 KiB".to_string()),
+            (1024 * 1024 - 1, "1048575 bytes".to_string()),
+            (1024 * 1024, "1 MiB".to_string()),
+            (1024 * 1024 + 1, "1048577 bytes".to_string()),
+            (1024 * 1024 + 1024, "1025 KiB".to_string()),
+            (u32::MAX as usize, format!("{} bytes", u32::MAX)),
+            (usize::MAX, format!("{} bytes", usize::MAX)),
+        ] {
+            let reply: serde_json::Value =
+                serde_json::from_str(&oversize_reply(b"{\"id\":1}", max)).unwrap();
+            assert_eq!(
+                reply["error"]["message"],
+                format!("[zn-gate] Invalid request: the message is larger than {label}."),
+                "max {max}"
+            );
+        }
+    }
 }

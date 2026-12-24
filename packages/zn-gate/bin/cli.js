@@ -135,6 +135,28 @@ const { analyze, analyzeLocal, isCloudEnabled, resolveEndpoint, usesStoredKey, R
 const { evaluate, redactSecrets, redactScanSecrets, redactScanRules, SECRET_PATTERNS } = require('../lib/rules');
 // A verdict from the cloud or the ledger can come in any case; compare it the way the MCP server does.
 const isBlockVerdict = (v) => typeof v === 'string' && v.toLowerCase() === 'block';
+// The JSON report that scan --format json writes carries this marker. A file is taken for one
+// only when it parses as the whole report with the types the writer uses; a look-alike (no marker,
+// or a field of the wrong type) is scanned like any other file. The name is never used.
+const SCAN_REPORT_KIND = 'zn-gate-scan';
+const SCAN_REPORT_VERSION = 1;
+const SCAN_REPORT_COUNTS = ['total_files', 'total_skipped', 'total_skipped_dirs', 'total_threats', 'total_secrets'];
+// Exactly the keys the writer sets; 'warning' only when nothing was read. Any other key disqualifies the file.
+const SCAN_REPORT_KEYS = new Set(['report_kind', 'report_version', 'incomplete', 'threats', 'skipped', 'skipped_dirs', 'warning', 'zn_gate_reports', ...SCAN_REPORT_COUNTS]);
+function isOwnScanReport(filePath, content) {
+  if (path.extname(filePath).toLowerCase() !== '.json') return false;
+  let r;
+  try { r = JSON.parse(content); } catch (e) { return false; }
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+  if (r.report_kind !== SCAN_REPORT_KIND || r.report_version !== SCAN_REPORT_VERSION) return false;
+  if (!SCAN_REPORT_COUNTS.every((k) => Number.isInteger(r[k]) && r[k] >= 0)) return false;
+  if (!Array.isArray(r.zn_gate_reports) || !r.zn_gate_reports.every((s) => typeof s === 'string')) return false;
+  if (typeof r.incomplete !== 'boolean' || !Array.isArray(r.threats) || !Array.isArray(r.skipped) || !Array.isArray(r.skipped_dirs)) return false;
+  if (!Object.keys(r).every((k) => SCAN_REPORT_KEYS.has(k))) return false;
+  if (r.warning !== undefined && typeof r.warning !== 'string') return false;
+  if (r.total_threats !== r.threats.length) return false;
+  return r.threats.every((t) => t && typeof t === 'object' && typeof t.file === 'string' && typeof t.rule === 'string' && (t.type === 'injection' || t.type === 'secret_leak'));
+}
 const { SCRUB_RULES_VERSION } = require('../lib/scrub/patterns');
 const { AUDIT_RULES_VERSION } = require('../lib/audit/rules');
 const { styles, sym, ruleLine } = require('../lib/term');
@@ -751,6 +773,8 @@ Files   : ${files.length} file(s) queued for audit\n
   let totalFindings = 0;
   const findings = [];
   // Queued files that turn out not to be read (binary .key files, read errors).
+  // Files in the scanned folder that look like saved zn-gate reports: analysed like any file, and listed.
+  const ownReports = [];
   let notRead = 0;
 
   for (const filePath of files) {
@@ -822,6 +846,8 @@ Files   : ${files.length} file(s) queued for audit\n
       blocks.push({ rule: 'secret:private_key', line: i, header: h[0].slice(0, 100), reason: TRUNCATED_KEY_REASON });
     }
 
+    const ownReport = isOwnScanReport(filePath, content);
+    if (ownReport) ownReports.push(relPath);
     const seen = new Set();
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const line = lines[lineIdx].trim();
@@ -900,6 +926,7 @@ Files   : ${files.length} file(s) queued for audit\n
     }
     if (files.length - notRead === 0) process.stdout.write(`::warning title=Nothing scanned::${ghMessage(nothingScanned)}\n`);
     if (totalFindings === 0 && incomplete) process.stdout.write(`::warning title=Incomplete scan::${ghMessage(incompleteNote + (options.allowPartial ? ' (accepted with --allow-partial)' : ': exit code 3, use --allow-partial to accept'))}\n`);
+    if (ownReports.length) process.stdout.write('::notice title=zn-gate reports::' + ghMessage('Note: ' + ownReports.length + ' file(s) look like saved zn-gate reports; save reports outside the scanned folder so a later scan does not report their quoted findings again') + '\n');
     const dirNote = files.skippedDirs.length ? ` and ${files.skippedDirs.length} director${files.skippedDirs.length === 1 ? 'y' : 'ies'} skipped` : '';
     process.stdout.write(`\n[zn-gate] Scanned ${files.length - notRead} files (${files.skipped.length} not scanned${dirNote}). Found ${totalSecrets} secrets and ${totalThreats} security threats.\n`);
     process.exitCode = coverageExit();
@@ -907,9 +934,13 @@ Files   : ${files.length} file(s) queued for audit\n
   }
   if (format === 'json') {
     process.stdout.write(JSON.stringify({
+      report_kind: SCAN_REPORT_KIND,
+      report_version: SCAN_REPORT_VERSION,
       total_files: files.length - notRead,
       total_skipped: files.skipped.length,
       total_skipped_dirs: files.skippedDirs.length,
+      // Saved zn-gate reports found in the folder: analysed like any file, and listed here.
+      zn_gate_reports: ownReports,
       // Every finding, secrets included (as before); total_secrets counts the secrets alone.
       total_threats: totalFindings,
       total_secrets: totalSecrets,
@@ -941,6 +972,7 @@ Files   : ${files.length} file(s) queued for audit\n
     }
   }
 
+  const reportLine = ownReports.length ? 'Note: ' + ownReports.length + ' file(s) look like saved zn-gate reports; save reports outside the scanned folder so a later scan does not report their quoted findings again\n' : '';
   const resultParts = [];
   if (totalSecrets) resultParts.push(`${totalSecrets} SECRET(S) FOUND`);
   if (totalThreats) resultParts.push(`${totalThreats} THREAT(S) FOUND`);
@@ -952,7 +984,7 @@ Files   : ${files.length} file(s) queued for audit\n
 ${ruleLine(process.env, 77)}
 Audit Result : ${totalFindings === 0 ? (files.length - notRead === 0 ? col.yellow('NOTHING SCANNED') : incomplete ? col.yellow(options.allowPartial ? 'PASSED - NO THREATS DETECTED (PARTIAL COVERAGE)' : 'INCOMPLETE - SOME FILES WERE NOT READ') : col.green('PASSED - NO THREATS DETECTED')) : col.red(`FAILED - ${resultParts.join(', ')}`)}
 Files Scanned: ${files.length - notRead}
-Files Skipped: ${files.skipped.length}${files.skipped.length ? ' (not read: see below)' : ''}
+${reportLine}Files Skipped: ${files.skipped.length}${files.skipped.length ? ' (not read: see below)' : ''}
 Status       : ${status}
 ${ruleLine(process.env, 77)}\n
 `);
@@ -1460,11 +1492,15 @@ async function main() {
       options.packSince = args[++i];
     } else if (args[i] === '--until' && args[i + 1]) {
       options.packUntil = args[++i];
-    } else if (args[i] === '--anchor' && args[i + 1]) {
+    } else if (['--anchor', '--key-dir', '--expect-key'].includes(args[i]) && !args[i + 1]) {
+      // Dropping the option would run a weaker check and report success (an unset variable in a script).
+      process.stderr.write(`zn-gate: ${args[i]} needs a value.\n`);
+      process.exit(2);
+    } else if (args[i] === '--anchor') {
       options.anchor = args[++i];
-    } else if (args[i] === '--key-dir' && args[i + 1]) {
+    } else if (args[i] === '--key-dir') {
       options.keyDir = args[++i];
-    } else if (args[i] === '--expect-key' && args[i + 1]) {
+    } else if (args[i] === '--expect-key') {
       options.expectKey = args[++i];
     } else if (args[i] === '--include' && args[i + 1]) {
       options.include = args[++i];
@@ -1858,6 +1894,12 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
     // Lists the installed hooks and whether each is OK, stale or broken; reads files only.
     const hl = require('../lib/hooks-list');
     process.exitCode = hl.report(hl.listHooks({}));
+    try {
+      // Same settings-file check as `check`: a file that exists but cannot be used makes this exit 1.
+      const bad = require('../lib/user-config').problems();
+      for (const p of bad) process.stdout.write('Settings: ' + p.message + '\n');
+      if (bad.length > 0) { process.stdout.write('\n'); process.exitCode = 1; }
+    } catch (_) { /* the list never fails on this lookup */ }
     return;
   }
 
@@ -1875,12 +1917,19 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
       const data = await zc.check({});
       let rulesErrors = [];
       try { rulesErrors = require('../lib/rules').loadCustomConfig(true).errors.map(String); } catch (_) { /* never fails on the rules file */ }
-      const out = zc.toJson(data, { version: require('../package.json').version, rulesErrors });
+      const configProblems = require('../lib/user-config').problems();
+      const out = zc.toJson(data, { version: require('../package.json').version, rulesErrors, configProblems });
       process.stdout.write(JSON.stringify(out, null, 2) + '\n');
       process.exitCode = out.exit_code;
       return;
     }
     process.exitCode = zc.report(await zc.check({}));
+    try {
+      // A settings file that exists but cannot be used: the hooks run with their strictest settings, so say so and fail.
+      const bad = require('../lib/user-config').problems();
+      for (const p of bad) process.stdout.write('Settings: ' + p.message + '\n');
+      if (bad.length > 0) { process.stdout.write('\n'); process.exitCode = 1; }
+    } catch (_) { /* the check never fails on this lookup */ }
     process.stdout.write('\n' + require('../lib/stats').latencyReport({ off: !statsWereOn }) + '\n');
     try {
       const cfg = require('../lib/rules').loadCustomConfig(true);
@@ -1891,6 +1940,25 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
         process.exitCode = 1;
       }
     } catch (_) { /* the check never fails on the rules file */ }
+    try {
+      // Keys of zn.config.json that zn does not read: a misspelled protection key would leave that protection off. Never changes the exit code.
+      const rf = require('../lib/config-keys').inspectRulesFile(process.cwd());
+      if (rf.notes.length > 0) {
+        process.stdout.write('Project rules: ' + rf.file + ' has settings zn does not use, so each is ignored:\n');
+        for (const w of rf.notes.slice(0, 20)) process.stdout.write('  - ' + w + '\n');
+        process.stdout.write('\n');
+      }
+    } catch (_) { /* the check never fails on the rules file */ }
+    try {
+      // Keys and values of ~/.zn/config.json that zn does not read or understand, and misspelled ZN_ variables. Never changes the exit code.
+      const ck = require('../lib/config-keys');
+      const found = ck.inspectUserConfig();
+      if (found.length > 0) {
+        process.stdout.write('Settings: ' + found.length + ' thing' + (found.length > 1 ? 's' : '') + ' to fix in your configuration (each one is ignored until it is fixed):\n');
+        for (const n of found.slice(0, 20)) process.stdout.write('  - ' + n + '\n');
+        process.stdout.write('\n');
+      }
+    } catch (_) { /* the check never fails on the settings file */ }
     try {
       // One line on hook health from the same helper as `check --hooks`; it never changes the exit code.
       const hl = require('../lib/hooks-list');
@@ -1977,6 +2045,7 @@ ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
         try { mcp = (JSON.parse(require('fs').readFileSync(claudeJson, 'utf8')).mcpServers || {}).secrets || null; } catch (_) { /* not registered */ }
         const notes = require('../lib/agents/managed-policy').claudeCodePolicyWarnings({
           userSettings: [path.join(cc.configDir(), 'settings.json')],
+          projectCwd: process.cwd(),
           mcp: Boolean(mcp && JSON.stringify(mcp).includes('secrets-mcp')),
           mcpCommand: mcp && mcp.command ? [mcp.command, ...(Array.isArray(mcp.args) ? mcp.args : [])] : null,
         });

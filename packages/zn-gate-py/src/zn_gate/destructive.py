@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-14.2"
+COMMAND_RULES_VERSION = "2026-12-22.6"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -41,6 +41,7 @@ _REASONS = {
     "perm_root": "it changes permissions or owners across the whole filesystem or a system folder",
     "fork_bomb": "it is a fork bomb, which freezes the machine",
     "rc_download": "it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in",
+    "encoded_command_undecodable": "it is a PowerShell encoded command that could not be decoded, so it is refused rather than guessed at",
 }
 
 _MAX_DEPTH = 3
@@ -57,12 +58,12 @@ _AI = re.ASCII | re.IGNORECASE
 
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "rbash", "fish", "csh", "tcsh", "nu"}
-_POWERSHELLS = {"pwsh", "powershell"}
+_POWERSHELLS = {"pwsh", "pwsh-preview", "powershell"}
 _DOWNLOADERS = {"curl", "wget", "wget2", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "aria2c", "fetch", "http", "https", "xh", "xhs",
                 "lynx", "w3m", "links", "elinks", "axel", "lwp-request"}
 _RM_HEADS = {"rm", "remove-item", "ri", "del", "erase", "rd", "rmdir"}
 _CMD_HEADS = {"rd", "rmdir", "del", "erase"}
-_DISK_TOOLS = re.compile(r"^(?:mkfs(?:\.[a-z0-9]+)?|mke2fs|mkswap|wipefs|shred|blkdiscard)$")
+_DISK_TOOLS = re.compile(r"^(?:mkfs(?:\.[a-z0-9]+)?|mke2fs|mkswap|wipefs|shred|blkdiscard|losetup)$")
 # Commands that change a disk only in some forms: read below by their options and sub-commands, not by the name alone.
 _DISK_HEADS = {"tee", "cp", "ddrescue", "dcfldd", "dc3dd", "sgdisk", "fdisk", "cfdisk", "gdisk", "cgdisk", "sfdisk", "parted", "cryptsetup", "nvme", "diskutil"}
 _PERM_HEADS = {"chmod", "chown", "chgrp", "setfacl", "chattr"}
@@ -138,6 +139,8 @@ _BLOCK_DEVICE_RE = re.compile(
     r"|disk/by-(?:id|uuid|label|path|partuuid|partlabel|diskseq)/(?!\.+\Z)[A-Za-z0-9._:+@=-]+)\Z",
     _A,
 )
+
+
 _RC_UNIX_RE = re.compile(
     r"/\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|kshrc|mkshrc|cshrc|tcshrc|login|logout|xprofile|xinitrc|xsession|xsessionrc|inputrc)\Z"
     r"|/\.ssh/authorized_keys2?\Z|/fish/config\.fish\Z|/fish/conf\.d/[^/]+\.fish\Z|/autostart/[^/]+\.desktop\Z|/environment\.d/[^/]+\.conf\Z"
@@ -151,7 +154,10 @@ _QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _FORK_BOMB_RE = re.compile(r"(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;?\s*\1(?!\w)", _A)
 # The downloader inside the substitution may be written \curl, env curl, command -p curl or /usr/bin/curl, and the shell
 # /bin/sh or env sh. Every quantifier below is over a class that cannot also match the separator after it, so the scan is linear.
-_SUBST_DL = r"(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))"
+_SUBST_WRAPPER = r"(?:env|command|exec|nohup)\s+"
+_SUBST_OPTION = r"(?:-\S*|\w+=\S*)\s+"
+_SUBST_NAME = r"\\?(?:[\w.~-]*/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))"
+_SUBST_DL = "(?:" + _SUBST_WRAPPER + "(?:" + _SUBST_OPTION + ")*)?" + _SUBST_NAME
 _SUBST_SHELL = r"(?:[\w.~-]*/)*(?:(?:ba|z|da|k)?sh|fish|t?csh)"
 _SHELL_RUNS_DOWNLOAD_RE = re.compile(
     r"(?:^|[\s;&|(])(?:eval|" + _SUBST_SHELL + r"\s+(?:-\w+\s+)*-\w*c)\s+[\"']?(?:\$\(|`)\s*" + _SUBST_DL, _A
@@ -192,7 +198,36 @@ _PS_DL_WORD_RE = re.compile(
 _PS_WRITER_RE = re.compile(r"(?:^|[\s|;(&{])(?:add-content|set-content|out-file|ac|sc|tee-object)\b", _AI)
 _PS_PROFILE_RE = re.compile(r"\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/\"'])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1\b", _AI)
 # A download in a command substitution or process substitution: echo "$(curl URL)", echo `wget -qO- URL`, cat <(curl URL).
-_DOWNLOAD_SUBST_RE = re.compile(r"(?:\$\(|`|<\()\s*" + _SUBST_DL, _A)
+# The same as a search for an opener, \s* and _SUBST_DL, in linear time: a regular expression reads the options after a
+# wrapper again from every opener, so here each position in such a run of options is read once for the whole text.
+_SUBST_OPEN_RE = re.compile(r"\$\(|`|<\(")
+_SUBST_SPACE_RE = re.compile(r"\s*", _A)
+_SUBST_WRAPPER_RE = re.compile(_SUBST_WRAPPER, _A)
+_SUBST_OPTION_RE = re.compile(_SUBST_OPTION, _A)
+_SUBST_NAME_RE = re.compile(_SUBST_NAME, _A)
+
+
+def _download_subst(text: str) -> bool:
+    read: Set[int] = set()
+    for opener in _SUBST_OPEN_RE.finditer(text):
+        at = _SUBST_SPACE_RE.match(text, opener.end()).end()  # type: ignore[union-attr]
+        if _SUBST_NAME_RE.match(text, at):
+            return True
+        wrapper = _SUBST_WRAPPER_RE.match(text, at)
+        if not wrapper:
+            continue
+        at = wrapper.end()
+        while at not in read:
+            read.add(at)
+            if _SUBST_NAME_RE.match(text, at):
+                return True
+            option = _SUBST_OPTION_RE.match(text, at)
+            if not option:
+                break
+            at = option.end()
+    return False
+
+
 # A shell that reads its program from stdin and nothing else: | sh, | sudo bash -s, | env zsh.
 _PIPE_TO_STDIN_SHELL_RE = re.compile(
     r"\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*/)*(?:(?:ba|z|da|k|a|mk|rb)?sh|fish|t?csh|nu)(?:\s+-s)?\s*(?:\Z|[;&|)])", _A
@@ -443,6 +478,9 @@ _SYSTEM_SAMPLES = sorted(_SYSTEM_DIRS)
 
 def _is_block_device(w: str) -> bool:
     """A block device, or a glob that can match one (/dev/sd?, /dev/sd[ab], /dev/nvme*)."""
+    # Repeated slashes and "." / ".." segments name the same device (/dev/./sda, //dev/sda, /dev/../dev/sda).
+    if w.startswith("/"):
+        w = _resolve_dots(re.sub(r"/{2,}", "/", w))
     return bool(_BLOCK_DEVICE_RE.match(w)) or (w.startswith("/dev/") and _glob_could_match(w, _BLOCK_SAMPLES))
 
 
@@ -842,6 +880,7 @@ class _Segs(List[Any]):
     """The simple commands of a line as (words, sep) pairs; raws holds the text of each one that has a backtick (else '')."""
 
     raws: List[str]
+    dqs: List[str]  # the text again when it may hold a double-quoted $NAME (read by _prefix_scope), else ''
     opens: List[int]
     dollars: List[Optional[List[Optional[List[int]]]]]
 
@@ -853,6 +892,7 @@ def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], O
     rest = re.sub(r"(^|[\s\"'])([A-Za-z]:)\\(?=\s|\Z)", r"\1\2/", rest)
     out = _Segs()
     out.raws = []
+    out.dqs = []
     out.opens = []
     out.dollars = []
     guard = 0
@@ -876,6 +916,7 @@ def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], O
         out.dollars.append(marks if any(marks) else None)
         raw = rest[:end]
         out.raws.append(raw if "`" in raw or ("$(" in raw and '"' in raw) else "")
+        out.dqs.append(raw if '"' in raw and "$" in raw else "")
         out.opens.append(0)
         rest = rest[adv:]
         if sep in ("|", "|&"):
@@ -903,7 +944,14 @@ _MAX_VALUE = 64 * 1024
 _MAX_EXPANDED = 256 * 1024  # total text added by substitutions; past it the scope overflows (the line is refused)
 _MAX_ALTERNATIVES = 16  # values one variable may hold at once; one more and the line is refused
 _MAX_READINGS = 64  # readings of one command (every combination of its variables' values); past it the line is refused
-_MAX_PIPE_READINGS = 64  # combinations of readings checked for one pipeline; past it the line is refused
+# A for/select loop over a list of plain words: every word is checked on its own, so a long list of harmless words is read
+# in full instead of being refused at _MAX_ALTERNATIVES. Past these (distinct words of one list, plus the value the
+# variable may keep; readings of one command whose several-valued variables all come from such lists) the line is refused.
+_MAX_LOOP_ALTERNATIVES = 256
+_MAX_LOOP_READINGS = 256
+# Combinations of readings checked for one pipeline; past it the line is refused. As large as the readings one command
+# over a loop list may have (_MAX_LOOP_READINGS), so such a command is not refused here instead.
+_MAX_PIPE_READINGS = 256
 _VAR_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)\Z")
 _VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 # The blanks an unquoted expansion is split on (the default IFS).
@@ -939,6 +987,10 @@ _OPENER_WORDS = frozenset(("then", "else", "elif", "do", "function"))
 _BEFORE_ASSIGN = frozenset(("if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"))
 
 
+# A loop-list word that is not a plain literal: a variable or substitution, a glob, a brace list, a group, a redirect.
+_LOOP_NONLITERAL_RE = re.compile(r"[$`*?\[\]{}()<>|&;!\\]")
+
+
 class _Vars:
     """Literal variables assigned earlier on the line. One variable holds the list of values it may have at this point
     (None = not known, written as it stands). A plain assignment that always runs replaces the list; one that may not
@@ -948,6 +1000,8 @@ class _Vars:
     __slots__ = (
         "vars", "assignments", "expanded", "overflow", "has_multi", "parens", "braces", "blocks", "after_and_or", "cases",
         "too_long",
+        "loop_vars",
+        "splits",
     )
 
     def __init__(self) -> None:
@@ -956,14 +1010,35 @@ class _Vars:
         self.expanded = 0
         self.overflow = False
         self.has_multi = False
+        # Whether an unquoted reference was split on a blank of its value: zsh keeps that value as one word, so the caller
+        # reads the line again without dollars.
+        self.splits = False
         # Variables that may hold a value longer than _MAX_VALUE: any use of one sets overflow (the line is refused).
         self.too_long: Set[str] = set()
+        # The variables whose values come from the word list of a for/select loop (see _MAX_LOOP_ALTERNATIVES).
+        self.loop_vars: Set[str] = set()
         # Where the line has got to: inside a ( ) group, a { } group or an if/while/for/case block, or right after && or ||.
         self.parens = 0
         self.braces = 0
         self.blocks = 0
         self.after_and_or = False
         self.cases = 0
+
+    def copy(self) -> "_Vars":
+        """A copy: a child shell starts from what the line had set so far, and what it assigns does not leak back."""
+        c = _Vars()
+        for name in self.__slots__:
+            if name == "vars":
+                c.vars = {k: list(v) for k, v in self.vars.items()}
+            elif name == "loop_vars":
+                c.loop_vars = set(self.loop_vars)
+            elif name == "too_long":
+                c.too_long = set(self.too_long)
+            elif name == "splits":
+                c.splits = False
+            else:
+                setattr(c, name, getattr(self, name))
+        return c
 
     def substitute(self, word: str, chosen: Optional[Dict[str, Optional[str]]] = None) -> str:
         if (not self.vars and not self.too_long) or "$" not in word:
@@ -1005,6 +1080,8 @@ class _Vars:
                 cur.append(val)
                 continue
             pieces = _IFS_SPLIT_RE.split(val)
+            if len(pieces) > 1:
+                self.splits = True
             cur.append(pieces[0])
             for piece in pieces[1:]:
                 fields.append("".join(cur))
@@ -1043,9 +1120,10 @@ class _Vars:
                         seen.add(n)
                         names.append(n)
         total = 1
+        cap = _MAX_LOOP_READINGS if names and all(n in self.loop_vars for n in names) else _MAX_READINGS
         for n in names:
             total *= len(self.vars[n])
-            if total > _MAX_READINGS:
+            if total > cap:
                 self.overflow = True
                 total = 1
                 names = []
@@ -1101,7 +1179,30 @@ class _Vars:
             pairs.append((m.group(1), m.group(2)))
         return pairs
 
-    def _record(self, name: str, values: List[str], conditional: bool) -> None:
+    @staticmethod
+    def _loop_values(out: List[str]) -> Optional[Tuple[str, List[str]]]:
+        """For `for X in a b c` (or select), the variable and the literal words of its list; None when the command is
+        not a loop header or no word of the list is a literal. A word with $, a command substitution, a glob, a brace
+        list or another expansion in it is left out: the variable then stays as written for it, as before."""
+        i = 0
+        while i < len(out) and out[i] in _BEFORE_ASSIGN:
+            i += 1
+        if i + 3 > len(out) or out[i] not in ("for", "select") or out[i + 2] != "in":
+            return None
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\Z", out[i + 1]):
+            return None
+        # Every word counts, harmless or not: past the number of values a loop variable may hold the rest does not
+        # matter, _record refuses the line.
+        seen: Dict[str, None] = {}
+        for w in out[i + 3:]:
+            if w and w not in seen and not _LOOP_NONLITERAL_RE.search(w):
+                seen[w] = None
+                if len(seen) > _MAX_LOOP_ALTERNATIVES:
+                    break
+        vals = list(seen)
+        return (out[i + 1], vals) if vals else None
+
+    def _record(self, name: str, values: List[str], conditional: bool, loop: bool = False) -> None:
         # A value too long to keep is not dropped silently: the name is marked, and any later use of it refuses the line.
         # An assignment that always runs and keeps every value clears the mark.
         if any(len(v) > _MAX_VALUE for v in values):
@@ -1119,10 +1220,18 @@ class _Vars:
                 if alt not in merged:
                     merged.append(alt)
             alts = merged
+        # A loop variable (and a later assignment that may not run, which adds to it) keeps the larger cap of a loop list;
+        # a plain assignment that always runs replaces it with an ordinary value.
+        from_loop = loop or (conditional and name in self.loop_vars)
+        if from_loop:
+            self.loop_vars.add(name)
+        else:
+            self.loop_vars.discard(name)
         if all(v is None for v in alts):
             self.vars.pop(name, None)
+            self.loop_vars.discard(name)
             return
-        if len(alts) > _MAX_ALTERNATIVES:
+        if len(alts) > (_MAX_LOOP_ALTERNATIVES if from_loop else _MAX_ALTERNATIVES):
             self.overflow = True
             return
         self.vars[name] = alts
@@ -1167,11 +1276,25 @@ class _Vars:
         if sep in ("|", "|&", "&"):
             return outs
         lists = []
+        loops: Dict[str, List[str]] = {}
         for k in range(len(outs)):
             outs[k] = _join_backticks(outs[k])
             pairs = self._assignments_of(outs[k])
             if pairs:
                 lists.append(pairs)
+            else:
+                lv = self._loop_values(outs[k])
+                if lv:
+                    loops.setdefault(lv[0], []).extend(lv[1])
+        if loops:
+            # The loop variable holds each literal of its list inside the body: every reading of the body is checked.
+            # (The variable may also keep an earlier value if the list is empty, so it is recorded as conditional.)
+            self.assignments += len(loops)
+            if self.assignments > _MAX_ASSIGNMENTS:
+                self.overflow = True
+                return outs
+            for n, values in loops.items():
+                self._record(n, values, True, True)
         if not lists:
             return outs
         self.assignments += max(len(pairs) for pairs in lists)
@@ -1451,6 +1574,113 @@ def _dq_subst_bodies(text: str) -> Optional[List[str]]:
             i = end
         i += 1
     return None if state["deep"] else bodies
+
+
+_QS_MAX_BODIES = 200  # the same limit as _MAX_TICK_READS (backtick bodies read after a changed folder)
+_QS_MAX_TEXT = 256 * 1024  # the same limit as the text a variable substitution may add (_MAX_EXPANDED)
+# Per-line state, one per thread so concurrent checks do not share it (set and cleared by _analyze_line):
+# _LINE.qs is the quoted substitution budget of the line, [bodies, characters] (None = a fresh one per reading);
+# _LINE.ambient is the scope a child shell string starts with (see _prefix_scope).
+_LINE = threading.local()
+
+
+def _qs_take(n: int) -> bool:
+    budget: Optional[List[int]] = getattr(_LINE, "qs", None)
+    if budget is None:
+        budget = [0, 0]
+        _LINE.qs = budget
+    budget[0] += 1
+    budget[1] += n
+    return budget[0] <= _QS_MAX_BODIES and budget[1] <= _QS_MAX_TEXT
+_QS_PRIOR_RE = re.compile(r"^(?:(?:export|declare|local|readonly|typeset)\s+)?[A-Za-z_][A-Za-z0-9_]*=|^cd(?:\s|\Z)")
+_QS_HEREDOC_RE = re.compile(r"^[^\n]*?<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*\n")
+
+
+def _qs_heredoc(text: str, at: int) -> Optional[Tuple[int, str]]:
+    """A substitution whose text holds a here-document (git commit -m "$(cat <<'EOF' ... EOF)") has quotes the shell does
+    not read as quotes. Returns (index of the closing parenthesis, the command line that opens the here-document), or None
+    when it is not that shape. With an unquoted terminator word the here-document is itself filled in by the shell, so one
+    that holds $( or a backtick is not read here."""
+    m = _QS_HEREDOC_RE.match(text[at : at + 4096])
+    if not m:
+        return None
+    tag = m.group(3)
+    first = at + len(m.group(0))
+    lines = text[first:].split("\n")
+    off = first
+    found = -1
+    for k, ln in enumerate(lines):
+        line = ln.lstrip("\t") if m.group(1) else ln
+        if line == tag:
+            found = k
+            break
+        off += len(ln) + 1
+    if found < 0:
+        return None
+    content = text[first:off]
+    if not m.group(2) and ("$(" in content or "`" in content):
+        return None
+    after = off + len(lines[found])
+    close = re.match(r"\s*\)", text[after:])
+    if not close:
+        return None
+    return after + len(close.group(0)) - 1, text[at : first - 1]
+
+
+def _quoted_subst_bodies(text: str) -> Tuple[List[str], bool]:
+    """Command substitutions written inside double quotes ("$(...)") run their text as commands, but the word scanner
+    reads them as plain text. Returns (bodies, unread): `bodies` are the texts to check as commands of their own (the same
+    decision applies to the whole line), each led by the assignments and cd commands that came before it on the line (a
+    variable set earlier is filled in); `unread` is True when a substitution is not closed, is nested too deep, or the line
+    has read more than _QS_MAX_BODIES bodies or _QS_MAX_TEXT characters of them (one budget for the whole command line,
+    nested readings included): the line is then refused."""
+    bodies: List[str] = []
+    prior: List[str] = []
+    quote = ""
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif ch == "\\":
+            i += 1
+        elif ch == '"':
+            quote = "" if quote == '"' else '"'
+        elif ch == "'" and quote == "":
+            quote = "'"
+        elif ch == "`" and prior:
+            # A `...` body is already read by _analyze(); it is read again here only to carry the assignments that came before it.
+            e = _subst_skip_tick(text, i + 1)
+            if e >= 0:
+                tb = "; ".join(prior) + "; " + re.sub(r"\\([`\\])", r"\1", text[i + 1 : e])
+                if not _qs_take(len(tb)):
+                    return bodies, True
+                bodies.append(tb)
+                i = e
+        elif quote == "":
+            if ch in ";\n&|":
+                stmt = text[start:i].strip()
+                if stmt and _QS_PRIOR_RE.match(stmt) and "$(" not in stmt and "`" not in stmt:
+                    prior.append(stmt)
+                start = i + 1
+        elif ch == "$" and text[i + 1 : i + 2] == "(" and text[i + 2 : i + 3] != "(":
+            end = _subst_skip_paren(text, i + 2, 0)
+            body = text[i + 2 : end] if end >= 0 else ""
+            if end < 0:
+                h = _qs_heredoc(text, i + 2)
+                if h is None:
+                    return bodies, True
+                end, body = h
+            qb = "; ".join(prior) + "; " + body if prior else body
+            if not _qs_take(len(qb)):
+                return bodies, True
+            bodies.append(qb)
+            i = end
+        i += 1
+    return bodies, bool(quote) and bool(bodies)
 
 
 def _backtick_code(text: str) -> str:
@@ -1739,6 +1969,9 @@ def _resolve_dots(t: str, depth: int = 2) -> str:
     return anchor + "/".join(out)
 
 
+_TILDE_USER_RE = re.compile(r"^~([A-Za-z_][A-Za-z0-9_.-]*)(?=/|\Z)")
+
+
 def _dangerous_path(word: str) -> str:
     # MSYS, Cygwin, WSL, extended-length and admin-share spellings name the drive path; a device path that names no
     # drive could be any volume's root, so it counts as the root (fail closed). Same as the Node gate.
@@ -1746,7 +1979,11 @@ def _dangerous_path(word: str) -> str:
         spelled, unresolved = normalize_win32_spelling(str(word))
         if unresolved:
             return "root"
-        word = drop_streams_and_dots(spelled)
+        mapped = drop_streams_and_dots(spelled)
+        # The word as typed is judged as well: /c/../etc is /etc in Git Bash, and C:/../etc is not.
+        hit = "" if mapped == word else _dangerous_path_at(mapped, 2) or _dangerous_path_at(mapped, 1)
+        if hit:
+            return hit
     return _dangerous_path_at(word, 2) or _dangerous_path_at(word, 1)
 
 
@@ -1755,6 +1992,10 @@ def _dangerous_path_at(word: str, depth: int) -> str:
     t = re.sub(r"/{2,}", "/", str(word).replace("\\", "/"))
     if not t:
         return ""
+    # ~user is that user's home folder (~root is /root), as ~ is the home folder.
+    tilde = _TILDE_USER_RE.match(t)
+    if tilde:
+        t = ("/root" if tilde.group(1) == "root" else "/home/" + tilde.group(1)) + t[tilde.end():]
     t = _resolve_dots(t, depth)
     written = t
     # The same path without its trailing "/", "/*" and "/.", for the glob check below (/us*/ and /us*/* name /us*).
@@ -1792,6 +2033,13 @@ def _dangerous_path_at(word: str, depth: int) -> str:
         bare.startswith("/") and _glob_could_match(bare, _SYSTEM_SAMPLES)
     ):
         return "system"
+    # The same Windows drive seen from WSL as /mnt/<letter> (the mount is case-insensitive, like the drive).
+    if re.match(r"^/mnt/[A-Za-z]\Z", t):
+        return "root"
+    if re.match(r"^/mnt/[A-Za-z]/(?:windows|windows/system32|users|program files|program files \(x86\)|programdata)\Z", t, re.I):
+        return "system"
+    if re.match(r"^/mnt/[A-Za-z]/users/[^/*]+\Z", t, re.I):
+        return "home"
     return ""
 
 
@@ -1804,7 +2052,7 @@ def _recursive_flag(w: str, head: str) -> bool:
 
 
 def _is_cmd_flag(w: str, head: str) -> bool:
-    return head in _CMD_HEADS and re.match(r"^/[sqfaA]\Z", w) is not None
+    return head in _CMD_HEADS and re.match(r"^/[sqfa]\Z", w, re.I | re.ASCII) is not None
 
 
 def _operands(args: List[str], head: str) -> List[str]:
@@ -1818,6 +2066,310 @@ def _operands(args: List[str], head: str) -> List[str]:
             continue
         out.append(w)
     return out
+
+
+# Redirect targets made by a command substitution, read whole.
+# The word scanner ends a word at the first ( or ), so for > $(echo /dev)/sda it sees only the $. These helpers read the
+# target on the raw text instead, to its end: $( ) with nesting, backticks, quotes and ${ } are honoured, and text after
+# the closing parenthesis belongs to the same target. The target is unknown (the substitution decides it), so it is read
+# as every device its text can name: each word of the substitution, with the literal text around it. A substitution
+# that is not closed is read to the end of the line.
+_SUBST_MAX_NEST = 8
+_SUBST_MAX_CANDIDATES = 4096
+_SUBST_WORD_STOP = frozenset(" \t\n\r;&|<>()")
+_SUBST_STRIP_RE = re.compile(r"[`$(){}'\"\\;&|<>]")
+_SUBST_PIECE_SPLIT_RE = re.compile(r"[:=?+%#,]+")
+_SUBST_PIECE_CHARS_RE = re.compile(r"[:=?+%#,]")
+
+
+def _subst_skip_paren(s: str, i: int, nest: int) -> int:
+    """Index of the ) that closes a ( whose body starts at i, or -1 (not closed, or nested too deep to read)."""
+    if nest > _SUBST_MAX_NEST:
+        return -1
+    depth = 1
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                return -1
+            i = j + 1
+            continue
+        if c == '"':
+            j = _subst_skip_double(s, i + 1, nest + 1)
+            if j < 0:
+                return -1
+            i = j + 1
+            continue
+        if c == "`":
+            j = _subst_skip_tick(s, i + 1)
+            if j < 0:
+                return -1
+            i = j + 1
+            continue
+        if c == "$" and s[i + 1 : i + 2] == "{":
+            j = _subst_skip_brace(s, i + 2, nest + 1)
+            if j < 0:
+                return -1
+            i = j + 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _subst_skip_double(s: str, i: int, nest: int) -> int:
+    """Index of the closing " of a double-quoted string whose body starts at i, or -1."""
+    if nest > _SUBST_MAX_NEST:
+        return -1
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            return i
+        if c == "`":
+            j = _subst_skip_tick(s, i + 1)
+        elif c == "$" and s[i + 1 : i + 2] == "(":
+            j = _subst_skip_paren(s, i + 2, nest + 1)
+        elif c == "$" and s[i + 1 : i + 2] == "{":
+            j = _subst_skip_brace(s, i + 2, nest + 1)
+        else:
+            i += 1
+            continue
+        if j < 0:
+            return -1
+        i = j + 1
+    return -1
+
+
+def _subst_skip_tick(s: str, i: int) -> int:
+    """Index of the closing backtick of a substitution whose body starts at i, or -1."""
+    n = len(s)
+    while i < n:
+        if s[i] == "\\":
+            i += 2
+            continue
+        if s[i] == "`":
+            return i
+        i += 1
+    return -1
+
+
+def _subst_skip_brace(s: str, i: int, nest: int) -> int:
+    """Index of the } that closes a ${ whose body starts at i, or -1."""
+    if nest > _SUBST_MAX_NEST:
+        return -1
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "}":
+            return i
+        if c == "'":
+            j = s.find("'", i + 1)
+        elif c == '"':
+            j = _subst_skip_double(s, i + 1, nest + 1)
+        elif c == "`":
+            j = _subst_skip_tick(s, i + 1)
+        elif c == "$" and s[i + 1 : i + 2] == "(":
+            j = _subst_skip_paren(s, i + 2, nest + 1)
+        elif c == "$" and s[i + 1 : i + 2] == "{":
+            j = _subst_skip_brace(s, i + 2, nest + 1)
+        else:
+            i += 1
+            continue
+        if j < 0:
+            return -1
+        i = j + 1
+    return -1
+
+
+def _subst_read_word(s: str, i: int, nest: int) -> Tuple[int, List[Tuple[str, str]], bool]:
+    """The word that starts at i: (end, parts, subst). Parts are ("lit", text) or ("sub", text of a substitution) in order.
+    When a substitution is not closed, its text runs to the end of the line and the word ends there."""
+    parts: List[Tuple[str, str]] = []
+    lit: List[str] = []
+    state = {"subst": False}
+    n = len(s)
+
+    def flush() -> None:
+        if lit:
+            parts.append(("lit", "".join(lit)))
+            lit.clear()
+
+    def add_sub(start: int, close: int) -> int:
+        flush()
+        state["subst"] = True
+        parts.append(("sub", s[start:] if close < 0 else s[start:close]))
+        return n if close < 0 else close + 1
+
+    while i < n:
+        c = s[i]
+        if c in _SUBST_WORD_STOP:
+            break
+        if c == "\\":
+            if i + 1 < n:
+                lit.append(s[i + 1])
+            i += 2
+            continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            lit.append(s[i + 1 :] if j < 0 else s[i + 1 : j])
+            i = n if j < 0 else j + 1
+            continue
+        if c == '"':
+            i += 1
+            while i < n and s[i] != '"':
+                d = s[i]
+                if d == "\\":
+                    if i + 1 < n:
+                        lit.append(s[i + 1])
+                    i += 2
+                elif d == "`":
+                    i = add_sub(i + 1, _subst_skip_tick(s, i + 1))
+                elif d == "$" and s[i + 1 : i + 2] == "(":
+                    i = add_sub(i + 2, _subst_skip_paren(s, i + 2, nest + 1))
+                elif d == "$" and s[i + 1 : i + 2] == "{":
+                    i = add_sub(i + 2, _subst_skip_brace(s, i + 2, nest + 1))
+                else:
+                    lit.append(d)
+                    i += 1
+            i += 1
+            continue
+        if c == "`":
+            i = add_sub(i + 1, _subst_skip_tick(s, i + 1))
+        elif c == "$" and s[i + 1 : i + 2] == "(":
+            i = add_sub(i + 2, _subst_skip_paren(s, i + 2, nest + 1))
+        elif c == "$" and s[i + 1 : i + 2] == "{":
+            i = add_sub(i + 2, _subst_skip_brace(s, i + 2, nest + 1))
+        else:
+            lit.append(c)
+            i += 1
+    flush()
+    return min(i, n), parts, state["subst"]
+
+
+def _subst_tokens(text: str) -> List[str]:
+    """The words of a substitution's text. Each blank-separated word is taken with its quotes, $, parentheses, braces and
+    operators removed (/dev)/sda is /dev/sda) and again split at them. A ${name:-default} also gives its parts as words of
+    their own."""
+    out: Dict[str, None] = {}
+
+    def add(w: str) -> None:
+        if not w:
+            return
+        out[w] = None
+        if _SUBST_PIECE_CHARS_RE.search(w):
+            for piece in _SUBST_PIECE_SPLIT_RE.split(w):
+                t = piece.lstrip("-")
+                if t:
+                    out[t] = None
+
+    for raw in text.split():
+        add(_SUBST_STRIP_RE.sub("", raw))
+        for w in _SUBST_STRIP_RE.sub(" ", raw).split():
+            add(w)
+    return list(out)
+
+
+def _subst_candidates(parts: List[Tuple[str, str]]) -> Optional[List[str]]:
+    """Every path a target made of these parts can name: each word of a substitution on its own, and with the literal text
+    before and after it (the other substitutions count as empty). None when there are more than the cap."""
+    lits = [text if kind == "lit" else "" for kind, text in parts]
+    out = {"".join(lits)}
+    for k, (kind, text) in enumerate(parts):
+        if kind != "sub":
+            continue
+        pre = "".join(lits[:k])
+        post = "".join(lits[k + 1 :])
+        for t in _subst_tokens(text):
+            out.add(t)
+            out.add(pre + t + post)
+            if len(out) > _SUBST_MAX_CANDIDATES:
+                return None
+    return list(out)
+
+
+def _subst_redirect_hit(s: str, nest: int = 0) -> str:
+    """'block' when a redirect target made by a substitution can name a block device, 'overflow' when the text is nested or
+    large beyond what is read, else ''. Substitutions are scanned for redirects of their own."""
+    if nest > _SUBST_MAX_NEST:
+        return "block" if any(_is_block_device(t) for t in _subst_tokens(s)) else "overflow"
+    n = len(s)
+    i = 0
+    while i < n:
+        c = s[i]
+        nxt = s[i + 1 : i + 2]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                break
+            i = j + 1
+            continue
+        if c in "<>" and nxt == "(":
+            # A process substitution runs its text as commands.
+            j = _subst_skip_paren(s, i + 2, nest + 1)
+            h = _subst_redirect_hit(s[i + 2 :] if j < 0 else s[i + 2 : j], nest + 1)
+            if h:
+                return h
+            i = n if j < 0 else j + 1
+            continue
+        if c == '"' or c == "`" or (c == "$" and nxt in ("(", "{")):
+            # A quoted string or a substitution outside a redirect target: the substitutions in it are scanned as commands.
+            end, parts, _subst = _subst_read_word(s, i, nest)
+            for kind, text in parts:
+                if kind == "sub":
+                    h = _subst_redirect_hit(text, nest + 1)
+                    if h:
+                        return h
+            i = max(end, i + 1)
+            continue
+        if c == ">":
+            j = i + 1
+            if s[j : j + 1] in (">", "|"):
+                j += 1
+            if s[j : j + 1] == "&":
+                j += 1
+                if re.match(r"[0-9-]", s[j : j + 1]):
+                    i = j
+                    continue
+            while s[j : j + 1] in (" ", "\t"):
+                j += 1
+            end, parts, subst = _subst_read_word(s, j, nest)
+            if subst:
+                for kind, text in parts:
+                    if kind == "sub":
+                        h = _subst_redirect_hit(text, nest + 1)
+                        if h:
+                            return h
+                cands = _subst_candidates(parts)
+                if cands is None:
+                    return "overflow"
+                if any(_is_block_device(t) for t in cands):
+                    return "block"
+                i = end
+                continue
+            i = max(j, i + 1)
+            continue
+        i += 1
+    return ""
 
 
 def _redirect_targets(words: List[str]) -> List[str]:
@@ -2082,10 +2634,31 @@ def _folder_rel(cwd: Any, w: str) -> Any:
     return _folder_walk(cwd, w.rstrip().replace("\\", "/"))
 
 
+_PWD_WORD_RE = re.compile(r"^(?:\$PWD|\$\{PWD\}|~\+)(?=[\\/]|\Z)")
+_OLDPWD_WORD_RE = re.compile(r"^(?:\$OLDPWD|\$\{OLDPWD\}|~-)(?=[\\/]|\Z)")
+_WHOLE_FOLDER_RE = re.compile(r"^[\\/]*(?:\*|\.\*|\.)?[\\/]*\Z")
+
+
+def _named_folder(cwd: Any, w: str) -> Optional[str]:
+    """The working folder written by name ($PWD, ${PWD}, ~+) is the folder the line has reached, so it is read like "."; when
+    that folder is not known the word stays as written (as "." does). The previous folder ($OLDPWD, ~-) is not tracked: the
+    folder itself (or all of it) is read as the root, a path below it stays as written. None when the word is neither."""
+    m = _PWD_WORD_RE.match(w)
+    if m:
+        return _from_cwd(cwd, "." + w[m.end():]) if cwd else None
+    m = _OLDPWD_WORD_RE.match(w)
+    if m:
+        return "/" if _WHOLE_FOLDER_RE.match(w[m.end():]) else None
+    return None
+
+
 def _from_cwd(cwd: Any, word: str) -> str:
     """A word read from the folder cwd: relative words are joined to it, anchored words are kept. Only as many trailing
     segments of the folder as the word's ".." can reach (plus four) are written out: a protected folder is at most three
     segments deep, so the rest cannot change the answer."""
+    named = _named_folder(cwd, word)
+    if named is not None:
+        return named
     if not cwd or not word or _ANCHORED_RE.match(word):
         return word
     if cwd is _CWD_LOST:
@@ -2175,14 +2748,34 @@ class _BraceBudget(Exception):
     pass
 
 
+# The program of an -exec is read more than once (on its own, then from the folder it runs in), so every -exec inside
+# another one multiplies the work. The readings of one line and the text they cover are counted, and past either limit the
+# line is refused: the number alone would still let a long last command be read a thousand times.
+_MAX_EXEC_READS = 1024
+_MAX_EXEC_TEXT = 1 << 21
+
+
+def _count_exec_read(words: List[str]) -> None:
+    _BRACE.execs = getattr(_BRACE, "execs", 0) + 1
+    _BRACE.exec_text = getattr(_BRACE, "exec_text", 0) + sum(len(w) + 1 for w in words)
+    if _BRACE.execs > _MAX_EXEC_READS or _BRACE.exec_text > _MAX_EXEC_TEXT:
+        raise _BraceBudget()
+
+
 def _analyze_line(command: str) -> Optional[str]:
     """_analyze() for one whole command line, with the brace budget fresh; a line that spends it is refused."""
     _BRACE.work = 0
+    _BRACE.execs = 0
+    _BRACE.exec_text = 0
     _BRACE.seen = {}
     # Set when a command of the line has a word that cannot be listed and may run a program these rules read: a line no
     # rule names is then refused instead of allowed.
     _BRACE.unlisted = False
     _BRACE.shell = {}
+    # One quoted substitution budget for the whole line, nested readings included; no child-shell scope yet.
+    _LINE.qs = [0, 0]
+    _LINE.ambient = None
+    _LINE.qs_skip = 0
     try:
         hit = _analyze(command, 0)
         return hit if hit or not _BRACE.unlisted else _OVERFLOW
@@ -2191,6 +2784,9 @@ def _analyze_line(command: str) -> Optional[str]:
     finally:
         _BRACE.seen = None
         _BRACE.shell = None
+        _LINE.qs = None
+        _LINE.ambient = None
+        _LINE.qs_skip = 0
 
 
 # _flat_brace_words() when the words the shell makes of a command are too many to list.
@@ -2345,12 +2941,15 @@ _ENCODED_MAX = 100000
 
 
 def _decode_encoded_command(b64: str) -> Optional[str]:
-    """The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or None when it is not base64."""
+    """The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or None when it cannot be decoded: not base64,
+    a length no base64 text has, an empty value, or bytes that are not valid UTF-16LE."""
     if not re.match(r"^[A-Za-z0-9+/]{4,}={0,2}\Z", b64) or len(b64) > _ENCODED_MAX:
         return None
     s = b64.rstrip("=")
     try:
-        return base64.b64decode(s + "=" * (-len(s) % 4)).decode("utf-16-le", errors="ignore")
+        raw = base64.b64decode(s + "=" * (-len(s) % 4))
+        # An incomplete trailing UTF-16 unit is dropped (PowerShell does the same); a lone surrogate is not text.
+        return raw[: len(raw) - len(raw) % 2].decode("utf-16-le")
     except ValueError:
         return None
 
@@ -2469,6 +3068,9 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
                 if len(rest[e + 1]) > _ENCODED_MAX:
                     return _OVERFLOW
                 code = _decode_encoded_command(rest[e + 1])
+                # A value that cannot be decoded is refused, not skipped: its program would not be read.
+                if code is None:
+                    return "encoded_command_undecodable"
     elif head == "cmd":
         k = next((j for j, w in enumerate(rest) if re.match(r"^/[ck]\Z", w, re.I)), -1)
         if k >= 0:
@@ -2492,7 +3094,7 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
     # Code an interpreter runs from its command line: python -c, node -e, perl -e, ruby -e.
     kind = _interpreter_kind(head)
     # The code is a download in a substitution: python3 -c "$(curl URL)" runs what was downloaded.
-    if kind and any(re.match(r"^\s*(?:\$\(|`)", c) and _DOWNLOAD_SUBST_RE.search(c) for c in _interpreter_code(kind, rest)):
+    if kind and any(re.match(r"^\s*(?:\$\(|`)", c) and _download_subst(c) for c in _interpreter_code(kind, rest)):
         return "pipe_to_shell"
     for c in _interpreter_code(kind, rest) if kind else []:
         hit = _code_deletes_protected(c)
@@ -2520,6 +3122,30 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
         # After a cd to a protected folder, a find with no path starts at ".".
         if known and not paths:
             paths.append(".")
+        # The program each -exec, -execdir, -ok or -okdir runs is a command of its own (find . -exec sh -c '...' \;): read it
+        # like one, with the assignments in front of find. -execdir and -okdir run it in the folder of each file.
+        execs = 0
+        j = 0
+        while j < len(rest):
+            action = rest[j]
+            if not re.match(r"^-(?:exec|execdir|ok|okdir)\Z", action):
+                j += 1
+                continue
+            e = j + 1
+            while e < len(rest) and rest[e] != ";" and not (rest[e] == "+" and rest[e - 1] == "{}"):
+                e += 1
+            sub = rest[j + 1:e]
+            j = e + 1
+            if not sub or depth >= _MAX_DEPTH:
+                continue
+            execs += 1
+            if execs > _LATER_HEADS_MAX:
+                return _OVERFLOW
+            # At the same depth as the reading below: a shell -c inside -exec counts toward the nesting limit like any other.
+            _count_exec_read(sub)
+            hit = _check_simple(sub, depth, None if action.endswith("dir") else known, rc)
+            if hit:
+                return hit
         # -execdir, -ok and -okdir run the program like -exec does (in the folder of each file, or after a prompt).
         delete = "-delete" in rest or any(
             re.match(r"^-(?:exec|execdir|ok|okdir)\Z", w)
@@ -2580,6 +3206,7 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
 
 def _check_child(words: List[str], depth: int, cwd: Any, rc: int = 0) -> Optional[str]:
     """The command an -exec runs, read from the folder cwd: as a command, and as a one-command pipeline (its downloads)."""
+    _count_exec_read(words)
     return _check_simple(words, depth, cwd, rc) or _check_pipeline([(words, None)], cwd, rc)
 
 
@@ -2826,15 +3453,51 @@ def _segment_dir(known: Any, d: Optional[List[str]]) -> Any:
     return _in_dir(known, d) if d else known
 
 
+# PowerShell options that take the next word as their value.
+_PWSH_VALUE_FLAG_RE = re.compile(
+    r"^-(?:executionpolicy|ep|windowstyle|w|inputformat|in|outputformat|o|of|workingdirectory|wd|configurationname|config|settingsfile|custompipename|version|v|psconsolefile)\Z",
+    re.I,
+)
+_PWSH_ENCODED_RE = re.compile(r"^e(?:c|n|nc|nco|ncod|ncode|ncoded|ncodedc\w*)?\Z")
+
+
+def _pwsh_reads_stdin(rest: List[str]) -> bool:
+    """A PowerShell that reads its program from stdin: no -Command, -File or -EncodedCommand with something else after it, no
+    script operand; - (or -Command -, -File -) names stdin."""
+    i = 0
+    while i < len(rest):
+        w = rest[i]
+        if w == "-":
+            return True
+        if not w.startswith("-"):
+            return False
+        name = re.split(r"[:=]", w[1:])[0].lower()
+        inline = bool(re.search(r"[:=]", w))
+        if name and ("command".startswith(name) or "file".startswith(name) or _PWSH_ENCODED_RE.match(name)):
+            return not inline and i + 1 < len(rest) and rest[i + 1] == "-" and not name.startswith("e")
+        if not inline and _PWSH_VALUE_FLAG_RE.match(w):
+            i += 1
+        i += 1
+    return True
+
+
 def _pipe_args(a: List[str], unsure: bool) -> List[str]:
     """The words of a pipeline segment from its program on. When the wrapper chain may not end on the program (unsure) and
-    its head is not a downloader, shell or interpreter, the first later word that is one starts it (curl URL | nice --adj 5 sh)."""
-    if not unsure or len(a) < 2:
+    its head is not a downloader, shell or interpreter, the first later word that is one starts it (curl URL | nice --adj 5 sh).
+    A leading program that is not in the wrapper tables is read the same way as in _check_simple_words (fakeroot curl URL | sh,
+    eval curl URL | sh), unless it only prints or looks at its words."""
+    if len(a) < 2:
+        return a
+    lead = _program_name(a[0])
+    unknown_lead = "{" not in a[0] and "}" not in a[0] and (
+        lead == "eval" or (not _head_is_read(lead) and lead not in _TEXT_HEADS)
+    )
+    if not unsure and not unknown_lead:
         return a
 
     def is_prog(w: str) -> bool:
         n = _program_name(w)
-        return n in _DOWNLOADERS or n in _SHELLS or bool(_interpreter_kind(n))
+        return n in _DOWNLOADERS or n in _SHELLS or n in _POWERSHELLS or bool(_interpreter_kind(n)) or n in ("tee", "dd")
 
     if is_prog(a[0]):
         return a
@@ -2869,6 +3532,10 @@ def _check_pipeline(
             interp = "" if overflow or any(n in _SHELLS for n in names) else next((k for k in map(_interpreter_kind, names) if k), "")
             if interp:
                 if _reads_script_from_stdin(interp, args[1:]):
+                    return "pipe_to_shell"
+                continue
+            if not overflow and any(n in _POWERSHELLS for n in names):
+                if _pwsh_reads_stdin(args[1:]):
                     return "pipe_to_shell"
                 continue
             if not overflow and not any(n in _SHELLS for n in names):
@@ -3008,7 +3675,7 @@ def _check_printed_to_shell(pipe: List[List[Tuple[List[str], Optional[str]]]], d
             return _OVERFLOW
         if text is None or text.strip() == "":
             continue
-        if _DOWNLOAD_SUBST_RE.search(text):
+        if _download_subst(text):
             return "pipe_to_shell"
         if depth >= _MAX_DEPTH:
             return _OVERFLOW
@@ -3022,12 +3689,12 @@ def _check_download_content(text: str) -> Optional[str]:
     """A download used as the content of a command: echo "$(curl URL)" >> ~/.bashrc, echo "$(curl URL)" | tee -a ~/.zshrc,
     echo "$(curl URL)" | sh, cat <(curl URL) >> ~/.bashrc, Add-Content $PROFILE (iwr URL).Content. Read one command at a time
     (the line is cut at ; && || and line breaks)."""
-    has_subst = bool(_DOWNLOAD_SUBST_RE.search(text))
+    has_subst = _download_subst(text)
     has_ps_writer = bool(_PS_WRITER_RE.search(text) and _PS_PROFILE_RE.search(text))
     if not has_subst and not has_ps_writer:
         return None
     for piece in re.split(r";|\r?\n|&&|\|\|", text):
-        if has_subst and _DOWNLOAD_SUBST_RE.search(piece):
+        if has_subst and _download_subst(piece):
             if _PIPE_TO_STDIN_SHELL_RE.search(piece):
                 return "pipe_to_shell"
             for rx in (_RC_REDIRECT_RE, _RC_TEE_RE):
@@ -3062,10 +3729,79 @@ def _check_pipeline_readings(
     return None
 
 
+# The variables a child shell string starts with while it is read (X=~ sh -c 'rm -rf $X') are _LINE.ambient: set only
+# around the _check_simple call of a command that has assignments in front of it, and copied by the _check_segments of
+# that string.
+_PREFIX_WRAPPERS = frozenset({"env", "sudo", "doas", "time", "nohup", "command", "exec", "builtin", "nice", "ionice", "stdbuf"})
+_PREFIX_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_DQ_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def _double_quoted_names(raw: str) -> Set[str]:
+    """The names a double-quoted part of the command text refers to: the shell fills those in before the command starts, so an
+    assignment placed in front of the command is not what they read."""
+    names = set()
+    q = ""
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and q != "'":
+            i += 2
+            continue
+        if q == "'":
+            if ch == "'":
+                q = ""
+        elif ch == '"':
+            q = "" if q == '"' else '"'
+        elif ch == "'" and q == "":
+            q = "'"
+        elif ch == "$" and q == '"':
+            m = _DQ_REF_RE.match(raw[i : i + 80])
+            if m:
+                names.add(m.group(1) or m.group(2))
+        i += 1
+    return names
+
+
+def _prefix_scope(var_scope: "_Vars", words: List[str], raw: str) -> Any:
+    """The scope a child shell starts with when the command has assignments in front of it (X=~ sh -c '...', also through
+    env, sudo, time, nohup): the line's variables plus those. None when there are none to add; _OVERFLOW when they pass the
+    assignment limits (the line is refused)."""
+    pairs: List[str] = []
+    for w in words:
+        if _PREFIX_ASSIGN_RE.match(w):
+            pairs.append(w)
+        elif w.startswith("-") or _program_name(w) in _PREFIX_WRAPPERS:
+            continue
+        else:
+            break
+    if not pairs:
+        return None
+    skip = _double_quoted_names(raw) if raw else set()
+    use = [w for w in pairs if w[: w.index("=")] not in skip]
+    if not use:
+        return None
+    scope = var_scope.copy()
+    scope.apply(use, ";", 0)
+    return _OVERFLOW if scope.overflow else scope
+
+
 def _check_segments(
     segs: List[Tuple[List[str], Optional[str]]], depth: int, cwd0: Any = None, rc: int = 0
 ) -> Optional[str]:
-    """cwd0 is the folder a cd or pushd earlier in the same command line moved to (None = unknown). A cd inside a pipeline or a background command runs in a subshell and does not count."""
+    """The commands of a line, in order. bash and sh split the value of an unquoted variable on blanks (X="/tmp /etc"; rm -rf $X
+    is two paths); zsh keeps it as one word (X="C:/Program Files"; rm -rf $X is one folder). The text does not say which shell
+    runs it, so a line where this makes a difference is read once each way, and either reading can refuse it."""
+    line = {"splits": False}
+    hit = _check_segments_as(segs, depth, cwd0, rc, True, line)
+    return hit if hit or not line["splits"] else _check_segments_as(segs, depth, cwd0, rc, False, line)
+
+
+def _check_segments_as(
+    segs: List[Tuple[List[str], Optional[str]]], depth: int, cwd0: Any, rc: int, split: bool, line: Dict[str, bool]
+) -> Optional[str]:
+    """One reading of the line: with split, an unquoted variable is split on blanks, and line["splits"] is set when a value was.
+    cwd0 is the folder a cd or pushd earlier in the same command line moved to (None = unknown). A cd inside a pipeline or a background command runs in a subshell and does not count."""
     pipe: List[List[Tuple[List[str], Optional[str]]]] = []  # for each command of the pipeline, its readings
     known = cwd0  # the folder reached so far: a _Folder, _CWD_LOST, or None when unknown
     # A ( group runs in a subshell: a cd inside it does not move the folder of what follows the ). Each "(" saves the folder.
@@ -3074,11 +3810,15 @@ def _check_segments(
     opens = getattr(segs, "opens", None)
     dollars = getattr(segs, "dollars", None)
     ticks = 0
-    var_scope = _Vars()
+    dqs = getattr(segs, "dqs", None)
+    ambient: Optional[_Vars] = getattr(_LINE, "ambient", None)
+    var_scope = ambient.copy() if ambient is not None else _Vars()
     for idx, (words0, sep) in enumerate(segs):
         # Literal variables assigned earlier on the line are filled in (X=curl; $X url | sh). A variable an assignment may
         # not have changed (after &&, in an if, ...) holds each of its values, and every reading is checked.
-        readings = var_scope.apply(words0, sep, opens[idx] if opens else 0, dollars[idx] if dollars else None)
+        readings = var_scope.apply(words0, sep, opens[idx] if opens else 0, dollars[idx] if split and dollars else None)
+        if var_scope.splits:
+            line["splits"] = True
         if var_scope.overflow:
             return _OVERFLOW
         # A brace list in a word is also read the way the shell expands it: each alternative a word of its own ({curl,-o,F,URL}).
@@ -3097,7 +3837,17 @@ def _check_segments(
         if sep == "(" and len(groups) < _MAX_SEGMENTS:
             groups.append(known)
         for w1 in readings:
-            hit = _check_simple(w1, depth, known, rc)
+            # An assignment in front of the command is part of what a child shell it starts reads.
+            pre = _prefix_scope(var_scope, w1, dqs[idx] if dqs and idx < len(dqs) else "")
+            if isinstance(pre, str):  # _OVERFLOW
+                return _OVERFLOW
+            outer = getattr(_LINE, "ambient", None)
+            if pre is not None:
+                _LINE.ambient = pre
+            try:
+                hit = _check_simple(w1, depth, known, rc)
+            finally:
+                _LINE.ambient = outer
             if hit:
                 return hit
         if unlisted:
@@ -3119,7 +3869,7 @@ def _check_segments(
                 return _OVERFLOW
             ticks += len(bodies)
             for body in bodies:
-                body_hit = _analyze(body, depth, known, rc=rc) if body.strip() else None
+                body_hit = _shadow_read(body, depth, known, False, rc) if body.strip() else None
                 if body_hit:
                     return body_hit
         if sep not in ("|", "|&", "&"):
@@ -3152,6 +3902,69 @@ def _check_segments(
         if sep == ")" and groups:
             known = groups.pop()
     return _check_pipeline_readings(pipe, known, rc) if pipe else None
+
+
+# The most process substitutions with a brace list that one line may hold; past it the line is refused, not read.
+_MAX_PROC_SUBST_READS = 16
+_MAX_PROC_SUBST_WORDS = 256
+_PROC_SUBST_OVER: List[str] = []
+
+
+def _proc_subst_flat_words(words: List[str]) -> Optional[List[str]]:
+    """The words the shell makes of the words of a command: every brace list put in place as separate words (empty ones
+    dropped). None when no word holds a brace list; _PROC_SUBST_OVER when a list has too many alternatives or the result
+    has too many words."""
+    if not any("{" in w for w in words):
+        return None
+    flat: List[str] = []
+    listed = False
+    for w in words:
+        alts = _brace_alts(w)
+        if alts is None:
+            return _PROC_SUBST_OVER
+        if len(alts) != 1 or alts[0] != w:
+            listed = True
+        flat.extend(x for x in alts if x != "")
+        if len(flat) > _MAX_PROC_SUBST_WORDS:
+            return _PROC_SUBST_OVER
+    return flat if listed else None
+
+
+def _proc_subst_brace_hit(text: str) -> Optional[str]:
+    """A script read from a process substitution is read after the shell expands its brace lists: sh <(c{u,}rl URL) and
+    sh <({curl,-s,URL}) are sh <(curl crl URL) and sh <(curl -s URL). Each substitution body is put back as the words
+    the shell makes of it and the line is read again by the two patterns that take a script from a substitution."""
+    if "<(" not in text or "{" not in text:
+        return None
+    start = 0
+    reads = 0
+    while True:
+        at = text.find("<(", start)
+        if at < 0:
+            return None
+        start = at + 2
+        depth = 1
+        end = start
+        while end < len(text) and depth > 0:
+            if text[end] == "(":
+                depth += 1
+            elif text[end] == ")":
+                depth -= 1
+            end += 1
+        body = text[start:end - 1] if depth == 0 else text[start:]
+        if "{" not in body:
+            continue
+        reads += 1
+        if reads > _MAX_PROC_SUBST_READS:
+            return _OVERFLOW
+        flat = _proc_subst_flat_words(body.split())
+        if flat is None:
+            continue
+        if flat is _PROC_SUBST_OVER:
+            return _OVERFLOW
+        read = text[:at] + "<(" + " ".join(flat) + (")" if depth == 0 else "") + text[end:]
+        if _SOURCE_DOWNLOAD_RE.search(read) or _SHELL_STDIN_DOWNLOAD_RE.search(read):
+            return "pipe_to_shell"
 
 
 def _ps_statements(text: str) -> List[str]:
@@ -3217,17 +4030,38 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
     return hit
 
 
+def _shadow_read(cmd: str, depth: int, known: Any, requoted: bool, rc: int) -> Optional[str]:
+    """_analyze() for a reading of the quoted substitutions that another reader also covers: the requoted line and the
+    same-level bodies of "$( )" (_requote_substitutions, _dq_subst_bodies). _quoted_subst_bodies does not run inside it:
+    it reads those bodies from the original line (with the assignments and folder changes before them), so each body is
+    read by it, and counted against the line's budget, once."""
+    _LINE.qs_skip = getattr(_LINE, "qs_skip", 0) + 1
+    try:
+        return _analyze(cmd, depth, known, requoted, rc)
+    finally:
+        _LINE.qs_skip -= 1
+
+
 def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False, rc: int = 0) -> Optional[str]:
     text = str(cmd)
     if len(text) > _MAX_CHARS:
         return _OVERFLOW
+    # Command substitutions inside double quotes, with the assignments and folder changes before them (read further
+    # below). One that cannot be read (not closed, past the line's budget) refuses the line before any other reading.
+    q_scan: Optional[Tuple[List[str], bool]] = None
+    if ("$(" in text or "`" in text) and not getattr(_LINE, "qs_skip", 0):
+        q_scan = _quoted_subst_bodies(text)
+        if q_scan[1]:
+            return _OVERFLOW
+    # A requote too deep to rewrite: the line is refused at the end unless another reading names a rule first.
+    deferred = False
     # The same command with the quotes of its substitutions escaped (see _requote_substitutions), read at the same depth.
     if not requoted and "$(" in text and '"' in text:
         fixed = _requote_substitutions(text)
         if fixed is None:
-            return _OVERFLOW
-        if fixed != text:
-            fixed_hit = _analyze(fixed, depth, known, True, rc)
+            deferred = True
+        elif fixed != text:
+            fixed_hit = _shadow_read(fixed, depth, known, True, rc)
             if fixed_hit:
                 return fixed_hit
     bare = text if len(text) > _QUOTE_SCAN_MAX else _QUOTED_RE.sub("''", text)
@@ -3248,8 +4082,18 @@ def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = 
     content_hit = _check_download_content(text)
     if content_hit:
         return content_hit
+    brace_subst_hit = _proc_subst_brace_hit(text)
+    if brace_subst_hit:
+        return brace_subst_hit
     if _PS_DISK_RE.search(bare):
         return "disk_overwrite"
+    # A redirect whose target is a command substitution is read whole (the word scanner ends a word at its first parenthesis).
+    if ">" in text and ("$(" in text or "`" in text or "${" in text):
+        subst_hit = _subst_redirect_hit(text)
+        if subst_hit == "block":
+            return "disk_overwrite"
+        if subst_hit == "overflow":
+            return _OVERFLOW
     # Past the nesting limit a backtick substitution is refused, not skipped: its commands would not be checked.
     if depth >= _MAX_DEPTH and "`" in text and _backtick_code(text):
         return _OVERFLOW
@@ -3270,9 +4114,19 @@ def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = 
         if bodies is None or len(bodies) > _MAX_TICK_READS:
             return _OVERFLOW
         for body in bodies:
-            body_hit = _analyze(body, depth, known, rc=rc) if body.strip() else None
+            body_hit = _shadow_read(body, depth, known, False, rc) if body.strip() else None
             if body_hit:
                 return body_hit
+    # A command substitution inside double quotes runs its text as commands ("$(rm ...)"): each one is read like a command of its
+    # own, and the same decision applies to the whole line. One that cannot be read (not closed, nested too deep, too many) is refused.
+    if q_scan is not None:
+        q_bodies = q_scan[0]
+        if q_bodies and depth >= _MAX_DEPTH:
+            return _OVERFLOW
+        for q_body in q_bodies:
+            q_hit = _analyze(q_body, depth + 1, known, rc=rc)
+            if q_hit:
+                return q_hit
     # POSIX reading: an unquoted backslash escapes the next character and is removed (r\m, cu\rl, .bash\rc). The Windows
     # reading above keeps it as a path separator and runs first, so this one only adds blocks: any rule it hits counts.
     if "\\" in text:
@@ -3282,22 +4136,35 @@ def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = 
     # A command substitution as the program of a command ($(echo curl) URL | sh): read again with the program as a placeholder
     # that stands for any program. Like the readings below, this one only adds blocks, for the two download rules.
     if "$(" in text:
-        folded = _fold_command_subst(text)
-        if folded is None:
+        subst_folded = _fold_command_subst(text)
+        if subst_folded is None:
             return _OVERFLOW
-        if folded != text:
-            subst_hit = _analyze(folded, depth, known, True, rc)
-            if subst_hit in ("pipe_to_shell", "rc_download"):
-                return subst_hit
-    # ANSI-C quoting: bash reads $'\x63url' as curl. The words are decoded the way bash does, then read again; as above,
-    # this reading only adds a block, and only for the rules that name a program, a file or a path ($'\x73h',
-    # $'.bash\x72c', $'\x72m' -rf $'\x7e').
-    if "$'" in text:
-        ansi_hit = _check_segments(_segments_of(_decode_ansi_c(text), True)[0], depth, known, rc)
-        if ansi_hit in ("pipe_to_shell", "rc_download", "rm_root_home"):
+        if subst_folded != text:
+            program_hit = _analyze(subst_folded, depth, known, True, rc)
+            if program_hit in ("pipe_to_shell", "rc_download"):
+                return program_hit
+    # ANSI-C quoting: bash reads $'\x63url' as curl, and the locale form $"..." as "...". The words are decoded
+    # the way bash does, then read again with every rule; as above, this reading only adds a block. A limit hit while
+    # reading the decoded text (a long variable expansion before it, too many commands) is a refusal too: it is never
+    # dropped, or the text inside the quotes would go unread.
+    if "$'" in text or '$"' in text:
+        ansi_segs, ansi_truncated = _segments_of(_decode_ansi_c(text), True)
+        ansi_hit = _check_segments(ansi_segs, depth, known, rc)
+        if ansi_hit:
             return ansi_hit
-    # Fail closed: never allow a line whose tail was not read.
-    return _OVERFLOW if truncated else None
+        if ansi_truncated:
+            return _OVERFLOW
+    # Fail closed: never allow a line whose tail was not read, or one whose substitutions were too deep to rewrite.
+    return _OVERFLOW if truncated or deferred else None
+
+
+# Node and Python must read the same white space. JS \s and Python str.isspace differ beyond ASCII, so both fold this
+# one set to a plain space before reading a line (the reading that blocks wins): the no-break, en, em, thin, ideographic
+# and other Unicode spaces, the line and paragraph separators and NEL, the byte order mark, the Mongolian vowel
+# separator, the information separators U+001C to U+001F and the carriage return.
+_UNICODE_SPACES = dict.fromkeys(
+    [0x0D, *range(0x1C, 0x20), 0x85, 0xA0, 0x1680, 0x180E, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF], " "
+)
 
 
 def check_command(command: str) -> Assessment:
@@ -3309,10 +4176,11 @@ def check_command(command: str) -> Assessment:
     # A command that is not text (None, bytes, a number, a list...) was never read, so it is refused, not allowed.
     # The real type decides, never isinstance(), which asks the object for __class__ (a spoofed one passes as str).
     # A subclass of str is read through its built-in storage, so no code of its own runs.
+    # Unicode white space is folded to a plain space first, as the Node.js check does.
     if type(command) is str:
-        hit = _analyze_line(command)
+        hit = _analyze_line(command.translate(_UNICODE_SPACES))
     elif issubclass(type(command), str):
-        hit = _analyze_line(str.__str__(command))
+        hit = _analyze_line(str.translate(str.__str__(command), _UNICODE_SPACES))
     else:
         hit = _NOT_A_STRING
     if not hit:

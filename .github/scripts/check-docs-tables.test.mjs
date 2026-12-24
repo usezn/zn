@@ -1,9 +1,11 @@
 // Tests of check-docs-tables.mjs. Run: node --test .github/scripts/check-docs-tables.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkFiles, findBadRows, findMissingSeparators, splitCells } from './check-docs-tables.mjs';
 
 test('splitCells counts cells with and without outer pipes', () => {
@@ -113,4 +115,59 @@ test('checkFiles names the file of a table with no delimiter row', () => {
     assert.deepEqual(r.problems, []);
     assert.deepEqual(r.missing.map((m) => [path.basename(m.file), m.line]), [['bad.md', 1]]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* A temporary folder with the given files; returns its path. */
+function makeDocDir(files) {
+  const d = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'doctables-'));
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(d, name), text);
+  return d;
+}
+
+test('the command fails on no input, a missing file, a folder without Markdown and a broken row', () => {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-docs-tables.mjs');
+  const run = (args, cwd) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd });
+  const empty = makeDocDir({});
+  const none = run([], empty);
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /no Markdown files to check/);
+  const missing = run([path.join(empty, 'missing.md')], empty);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /ENOENT/);
+  const noMarkdown = run([empty], empty);
+  assert.equal(noMarkdown.status, 1);
+  assert.match(noMarkdown.stderr, /no Markdown files to check/);
+  const broken = makeDocDir({ 'bad.md': '| a | b |\n| --- | --- |\n| 1 |\n' });
+  const bad = run([path.join(broken, 'bad.md')], broken);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /bad\.md:3: table row has 1 cell\(s\), its header row has 2/);
+  const good = makeDocDir({ 'good.md': '| a | b |\n| --- | --- |\n| 1 | 2 |\n' });
+  assert.equal(run([path.join(good, 'good.md')], good).status, 0);
+});
+
+test('a large file with one bad row at the end is still caught and named', () => {
+  const rows = Array.from({ length: 20000 }, (_, i) => `| ${i} | ok |`).join('\n');
+  const d = makeDocDir({ 'big.md': `| a | b |\n| --- | --- |\n${rows}\n| 1 |\n` });
+  try {
+    const r = checkFiles([path.join(d, 'big.md')]);
+    assert.deepEqual(r.problems.map((p) => [p.line, p.cells, p.expected]), [[20003, 1, 2]]);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('a table with no delimiter row makes the command exit 1', () => {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-docs-tables.mjs');
+  const d = makeDocDir({ 'nodelim.md': '| a | b |\n| 1 | 2 |\n' });
+  try {
+    const r = spawnSync(process.execPath, [script, path.join(d, 'nodelim.md')], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /nodelim\.md:1: table has no delimiter row/);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('a fence closes only on a fence at least as long as its opener', () => {
+  assert.deepEqual(findBadRows('````md\n```\n| a | b |\n| --- | --- |\n| 1 |\n````\n'), []);
+});
+
+test('a line that opens a fence ends the table body, even when it holds a pipe', () => {
+  assert.deepEqual(findBadRows('| a | b |\n| --- | --- |\n| 1 | 2 |\n```js | x | y\nconst a = 1;\n```\n'), []);
 });

@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('fs');
-const { openRegularRead, readRegularBuffer, errText } = require('./safe-write');
+const { openRegularRead, readRegularBuffer, errText, readRegularText } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 // rules (with the scrubber engine behind it), term and http are loaded where they are used, so an
@@ -58,15 +58,36 @@ function lastByteIsNotNewline(fd) {
   return last[0] !== 0x0a;
 }
 
+function symlinkError(filePath) {
+  return new Error(`${filePath} is a symbolic link, and zn does not write the evidence log through a link. Remove the link and zn creates a regular log there`);
+}
+
+// Early, friendly check; the O_NOFOLLOW open in openLedgerFd is what actually enforces it.
+function refuseSymlinkedLog(filePath) {
+  let st = null;
+  try { st = fs.lstatSync(filePath); } catch { /* missing: created later */ }
+  if (st && st.isSymbolicLink()) throw symlinkError(filePath);
+}
+
 // Opens the ledger once for reading and appending (O_APPEND: every write lands at the end) and
 // returns the descriptor; the caller closes it. Opened without blocking, then checked: a pipe or a
 // device at the log path is refused, not written.
+// O_NOFOLLOW (Linux, macOS): a symlink planted at the log path is refused, not followed. Windows has no
+// such flag (the constant is undefined there), so the open stays as it was. (O_CREAT | O_EXCL never
+// follows one either.)
 // With create=false the file is never created (ENOENT if it is missing); with create=true it is
 // created exclusively.
 function openLedgerFd(filePath, create = true) {
   const flags = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NONBLOCK || 0)
+    | (fs.constants.O_NOFOLLOW || 0)
     | (create ? (fs.constants.O_CREAT | fs.constants.O_EXCL) : 0);
-  const fd = fs.openSync(filePath, flags, LEDGER_FILE_MODE);
+  let fd;
+  try {
+    fd = fs.openSync(filePath, flags, LEDGER_FILE_MODE);
+  } catch (e) {
+    if (e && (e.code === 'ELOOP' || e.code === 'EMLINK')) throw symlinkError(filePath);
+    throw e;
+  }
   try {
     if (!fs.fstatSync(fd).isFile()) throw new EvidenceLedgerError('Cannot write the evidence log: it is not a regular file');
     if (process.platform !== 'win32') {
@@ -527,6 +548,7 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
   try {
     ensureZnDir(filePath);
     token = acquireLock(lockPath, opts.lockWaitMs);
+    refuseSymlinkedLog(filePath);
     // One descriptor for the whole step: the last hash is read from it and the record is appended
     // to it. With two opens of the path, a file swapped in between would take the record while the
     // hash came from the other file, and verify would report a broken chain.
@@ -573,7 +595,8 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
         try {
           const cfgPath = path.join(path.dirname(filePath), 'config.json');
           if (fs.existsSync(cfgPath)) {
-            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+            // Not a blocking read: a named pipe here would hold the hook before it sends its answer.
+            const cfg = JSON.parse(readRegularText(cfgPath));
             const evCfg = cfg && typeof cfg.evidence === 'object' ? cfg.evidence : null;
             if (evCfg) {
               if (intervalRecords === undefined && Number.isInteger(evCfg.checkpointIntervalRecords) && evCfg.checkpointIntervalRecords >= 1) {
@@ -630,6 +653,82 @@ function previewOf(payloadStr) {
   return cut.slice(0, 120);
 }
 
+// The written JSON of a parsed value with the secrets of its string values redacted, one value at a time (a
+// value that starts a string is read from its own start, with no escaped line break or tab in front of it),
+// built only as far as the preview needs: the walk goes in serialisation order and stops once the text is
+// longer than PREVIEW_REDACT_CHARS, and a string is cut to what is left of that budget before it is redacted
+// (the part kept is the start, so a secret that begins in the first 120 characters is read from its start with
+// the rest of the budget as lookahead). The work is bounded by the budget, not by the size of the payload.
+// Nesting deeper than 64 levels is cut. Same text as JSON.stringify of a full redacted copy, up to the budget.
+function redactedJsonHead(value) {
+  const { redactSecrets, redactNamedValue } = require('./rules');
+  const out = [];
+  let len = 0;
+  const push = (t) => { out.push(t); len += t.length; };
+  const walk = (v, depth, name = '') => {
+    if (typeof v === 'string') {
+      const room = Math.max(PREVIEW_REDACT_CHARS - len, 0);
+      const part = v.length > room ? v.slice(0, room) : v;
+      // A value that its name makes a secret is masked whole, not only the keys inside it.
+      push(JSON.stringify(redactNamedValue(name, part) || String(redactSecrets(part).sanitized)));
+      return;
+    }
+    if (v === null || typeof v !== 'object') { push(JSON.stringify(v)); return; }
+    if (depth >= 64) { push('"[REDACTED_TOO_DEEP]"'); return; }
+    if (Array.isArray(v)) {
+      push('[');
+      for (let i = 0; i < v.length && len <= PREVIEW_REDACT_CHARS; i++) {
+        if (i) push(',');
+        const item = v[i];
+        if (item === undefined || typeof item === 'function' || typeof item === 'symbol') push('null');
+        else walk(item, depth + 1);
+      }
+      push(']');
+      return;
+    }
+    push('{');
+    let first = true;
+    // for...in, not Object.keys: the keys are not all materialised at once, and the loop stops at the budget.
+    for (const k in v) {
+      if (len > PREVIEW_REDACT_CHARS) break;
+      if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
+      const item = v[k];
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue;
+      if (!first) push(',');
+      first = false;
+      // A key is cut to what is left of the budget before it is written (a longer key already fills the budget).
+      const room = Math.max(PREVIEW_REDACT_CHARS - len, 0);
+      const name = k.length > room ? k.slice(0, room) : k;
+      push(JSON.stringify(name) + ':');
+      walk(item, depth + 1, name);
+    }
+    push('}');
+  };
+  walk(value, 0);
+  return out.join('');
+}
+
+const MARK_RE = /\[REDACTED_/g;
+const countMarks = (t) => (t.match(MARK_RE) || []).length;
+
+// The preview of a payload. Values are redacted before the payload is written out as JSON (an object payload
+// always, a payload that is JSON text when that finds more), and the written text is redacted again as a whole
+// (a secret that spans a key and its value, say).
+function previewForPayload(rawPayload, payloadStr) {
+  const direct = previewOf(payloadStr);
+  let source = null;
+  try {
+    if (rawPayload !== null && typeof rawPayload === 'object') {
+      source = redactedJsonHead(rawPayload);
+    } else if (typeof rawPayload === 'string' && payloadStr.length <= PREVIEW_REDACT_CHARS && /^\s*[{[]/.test(payloadStr)) {
+      source = redactedJsonHead(JSON.parse(payloadStr));
+    }
+  } catch (_) { source = null; }
+  if (source === null) return direct;
+  const walked = previewOf(source);
+  return rawPayload !== null && typeof rawPayload === 'object' || countMarks(walked) > countMarks(direct) ? walked : direct;
+}
+
 function buildRecord(event, prevHash, plainPreview = false) {
   const timestamp = new Date().toISOString();
   const id = 'ev_' + Date.now().toString(36) + '_' + crypto.randomBytes(4).toString('hex');
@@ -656,7 +755,7 @@ function buildRecord(event, prevHash, plainPreview = false) {
     // it is cut as it is and the redaction engine is not loaded.
     payload_preview: plainPreview
       ? payloadStr.slice(0, 120)
-      : previewOf(payloadStr),
+      : previewForPayload(event.payload, payloadStr),
     verdict: event.verdict || 'allow',
     rule: event.rule || null,
     reason: event.reason || null,

@@ -64,6 +64,23 @@ class TestLocalOnly(unittest.TestCase):
             raw_up.assert_not_called()
             any_open.assert_not_called()
 
+    def test_analyze_cloud_refuses_under_local_only(self):
+        from zn_gate import client
+        os.environ["ZN_LOCAL_ONLY"] = "1"
+        with mock.patch("zn_gate.client._open") as up, mock.patch("urllib.request.urlopen") as raw_up:
+            with self.assertRaises(ValueError) as cm:
+                client.analyze_cloud("hello", FAKE_KEY, "https://api.example.test/v30/analyze")
+            self.assertIn("local-only", str(cm.exception))
+            up.assert_not_called()
+            raw_up.assert_not_called()
+
+    def test_analyze_cloud_sends_once_when_local_only_is_off(self):
+        from zn_gate import client
+        with mock.patch("zn_gate.client._open", return_value=_FakeResp()) as up:
+            res = client.analyze_cloud("hello", FAKE_KEY, "https://api.example.test/v30/analyze")
+            self.assertEqual(res["verdict"], "allow")
+            self.assertEqual(up.call_count, 1)
+
     def test_zn_cloud_upload_is_redacted(self):
         os.environ.update(ZN_API_KEY=FAKE_KEY, ZN_CLOUD="1")
         with mock.patch("zn_gate.client._open", return_value=_FakeResp()) as up, mock.patch("urllib.request.urlopen") as raw_up:

@@ -80,7 +80,7 @@ test('guide: with only GitHub Copilot installed it is found and a step is shown'
   const code = await guide({ ...m, env, claude: null, temporary: false, stdin: { isTTY: false }, write: (s) => { text += s; } });
   assert.doesNotMatch(text, /GitHub Copilot\s+not found on this machine/);
   assert.doesNotMatch(text, /No supported coding agent was found/);
-  assert.match(text, /zn hooks install copilot/);
+  assert.match(text, /zn(\.cmd)? hooks install copilot/);
   assert.match(text, /set up yet/, String(code));
 });
 

@@ -1,9 +1,11 @@
 // Tests of check-docs-changelog-security-links.mjs. Run: node --test .github/scripts/check-docs-changelog-security-links.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { anchors, checkRepo, linkTargets, slug, splitTarget } from './check-docs-changelog-security-links.mjs';
 
 test('headings are slugged like GitHub, repeats get -1, -2', () => {
@@ -113,4 +115,32 @@ test('README files covered by the docs checks are checked, others are not', () =
   });
   const r = checkRepo(root);
   assert.deepEqual(r.problems.map((p) => p.file), ['README.md', 'changelog.d/README.md', 'packages/zn-gate/README.md']);
+});
+
+test('a folder with no docs reports zero files, so the command can refuse it', () => {
+  assert.equal(checkRepo(tree({ 'src/a.js': 'x' })).files, 0);
+});
+
+test('the command fails on a missing folder, a folder without docs and a broken link', () => {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-docs-changelog-security-links.mjs');
+  const run = (dir) => spawnSync(process.execPath, [script, dir], { encoding: 'utf8' });
+  const missing = run(path.join(tree({ 'x.txt': 'x' }), 'missing'));
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /is not a folder/);
+  const empty = run(tree({ 'src/a.js': 'x' }));
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /nothing was checked/);
+  const broken = run(tree({ 'docs/a.md': '[x](../CHANGELOG.md#nope)\n', 'CHANGELOG.md': CHANGELOG }));
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /docs\/a\.md:1: broken link/);
+  const ok = run(tree({ 'docs/a.md': '[x](../CHANGELOG.md#100)\n', 'CHANGELOG.md': CHANGELOG }));
+  assert.equal(ok.status, 0);
+});
+
+test('a large docs folder with one broken link at the end is still caught and named', () => {
+  const big = Array.from({ length: 5000 }, (_, i) => `[x${i}](../CHANGELOG.md#100)`).join('\n');
+  const root = tree({ 'docs/big.md': `${big}\n[bad](../CHANGELOG.md#missing-heading)\n`, 'CHANGELOG.md': CHANGELOG });
+  const r = checkRepo(root);
+  assert.equal(r.links, 5001);
+  assert.deepEqual(r.problems.map((p) => p.line), [5001]);
 });

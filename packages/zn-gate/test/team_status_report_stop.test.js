@@ -36,7 +36,7 @@ function machine() {
     loadSecrets: async () => secrets, saveSecrets: async () => {}, serial: (fn) => fn(),
   };
   const o = makeTeamOps({
-    state, fetchImpl: fetch, writeAudit: (r) => audit.push(r),
+    state, fetchImpl: fetch, writeAudit: (...r) => audit.push(...r),
     confirmOutOfBand: async (req, ev) => { asked.push({ req, ev }); return answer.fn(req, ev); },
   });
   return { o, audit, secrets, asked, answer };

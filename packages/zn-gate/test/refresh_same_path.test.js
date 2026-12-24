@@ -43,7 +43,7 @@ function run(ctx, extra = {}) {
   return refresh.refreshLaunchers({ env: ctx.env, home: ctx.home, runnerPath: ctx.runner, global: false, ...extra });
 }
 
-test('same path: the identical path is the same runner and the launcher is refreshed', { skip: !posix }, (t) => {
+test('same path: the identical path is the same runner and the launcher is refreshed', { skip: !posix && 'POSIX only: the same-path check depends on symbolic links to the runner' }, (t) => {
   const ctx = setup(t);
   const l = writeOld(ctx, ctx.runner);
   assert.deepEqual(run(ctx), ['codex']);
@@ -52,7 +52,7 @@ test('same path: the identical path is the same runner and the launcher is refre
   assert.equal(recordedRunner(after), ctx.runner);
 });
 
-test('same path: the same file written with a ./ and a .. segment is the same runner', { skip: !posix }, (t) => {
+test('same path: the same file written with a ./ and a .. segment is the same runner', { skip: !posix && 'POSIX only: the same-path check depends on symbolic links to the runner' }, (t) => {
   const ctx = setup(t);
   fs.mkdirSync(path.join(ctx.pkg, 'sub'));
   const spelled = ctx.pkg + '/./sub/../runner.js';
@@ -62,7 +62,7 @@ test('same path: the same file written with a ./ and a .. segment is the same ru
   assert.equal(recordedRunner(fs.readFileSync(l.file, 'utf8')), ctx.runner);
 });
 
-test('same path: a launcher that records a link to the runner is refreshed, also for a local install', { skip: !posix }, (t) => {
+test('same path: a launcher that records a link to the runner is refreshed, also for a local install', { skip: !posix && 'POSIX only: the same-path check depends on symbolic links to the runner' }, (t) => {
   const ctx = setup(t);
   const link = path.join(tempDir(t, 'zn-refresh-same-link-'), 'runner-link.js');
   fs.symlinkSync(ctx.runner, link);
@@ -72,7 +72,7 @@ test('same path: a launcher that records a link to the runner is refreshed, also
   assert.equal(recordedRunner(fs.readFileSync(l.file, 'utf8')), ctx.runner);
 });
 
-test('same path: a runner path given as a link matches the launcher that records the real file', { skip: !posix }, (t) => {
+test('same path: a runner path given as a link matches the launcher that records the real file', { skip: !posix && 'POSIX only: the same-path check depends on symbolic links to the runner' }, (t) => {
   const ctx = setup(t);
   const l = writeOld(ctx, ctx.runner);
   const link = path.join(tempDir(t, 'zn-refresh-same-link-'), 'runner-link.js');
@@ -81,7 +81,7 @@ test('same path: a runner path given as a link matches the launcher that records
   assert.notEqual(fs.readFileSync(l.file, 'utf8'), l.before);
 });
 
-test('same path: a link to another file is not the same runner and the launcher is left alone', { skip: !posix }, (t) => {
+test('same path: a link to another file is not the same runner and the launcher is left alone', { skip: !posix && 'POSIX only: the same-path check depends on symbolic links to the runner' }, (t) => {
   const ctx = setup(t);
   const other = path.join(tempDir(t, 'zn-refresh-same-other-'), 'runner.js');
   fs.writeFileSync(other, 'process.exit(0);\n');
@@ -93,7 +93,7 @@ test('same path: a link to another file is not the same runner and the launcher 
   assert.equal(fs.readFileSync(l.file, 'utf8'), l.before);
 });
 
-test('same path: a recorded runner that does not exist is not the same runner; only a global install repoints it', { skip: !posix }, (t) => {
+test('same path: a recorded runner that does not exist is not the same runner; only a global install repoints it', { skip: !posix && 'POSIX only: the same-path check depends on symbolic links to the runner' }, (t) => {
   const ctx = setup(t);
   const missing = path.join(ctx.pkg, 'old-prefix', 'runner.js');
   const l = writeOld(ctx, missing);
@@ -104,7 +104,7 @@ test('same path: a recorded runner that does not exist is not the same runner; o
   assert.equal(recordedRunner(fs.readFileSync(l.file, 'utf8')), ctx.runner);
 });
 
-test('same path: a recorded broken link counts as a missing runner', { skip: !posix }, (t) => {
+test('same path: a recorded broken link counts as a missing runner', { skip: !posix && 'POSIX only: the same-path check depends on symbolic links to the runner' }, (t) => {
   const ctx = setup(t);
   const link = path.join(tempDir(t, 'zn-refresh-same-link-'), 'runner-link.js');
   fs.symlinkSync(path.join(ctx.pkg, 'removed.js'), link);

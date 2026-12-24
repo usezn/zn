@@ -77,7 +77,7 @@ const path = require('path');
 const cfg = require('./config-file');
 const { askAsDeny, isPlainAsk, askUserAlert, denyUserAlert } = require('./ask-deny');
 const { whichSync } = require('../broker/markers');
-const launcher = require('./launcher');
+const launcher = () => require('./launcher'); // only installing and removing hooks needs it
 
 const id = 'codex';
 // MCP calls are checked before they run: their arguments go through the same
@@ -205,7 +205,16 @@ function secretsServerCommand(env, cwd) {
 
 function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const name = raw.hook_event_name;
+  // An event with no readable name (the field is missing, null or renamed) is not ignored: a payload that carries a tool call is
+  // judged as the most protective kind, PreToolUse (PostToolUse when it has a result), and one that carries a prompt as a prompt.
+  // Otherwise a call would run unchecked on any install that does not name its hook (project installs, plugin hooks).
+  // An empty name is no name.
+  const named = typeof raw.hook_event_name === 'string' && raw.hook_event_name !== '';
+  const has = (k) => raw[k] !== undefined && raw[k] !== null;
+  const inferred = named ? undefined
+    : has('tool_name') || has('tool_input') ? (has('tool_response') ? 'PostToolUse' : 'PreToolUse')
+      : typeof raw.prompt === 'string' ? 'UserPromptSubmit' : undefined;
+  const name = named ? raw.hook_event_name : inferred;
   const event = name === 'PreToolUse' || name === 'PermissionRequest' ? 'pre_tool' : name === 'PostToolUse' ? 'post_tool' : name === 'UserPromptSubmit' ? 'user_prompt' : name === 'Stop' ? 'stop' : name === 'SessionStart' || name === 'SubagentStart' ? 'session_start' : null;
   // PermissionRequest is checked by the same policy as PreToolUse; respond() answers it with deny only.
   const base = { event, permissionRequest: name === 'PermissionRequest', cwd: raw.cwd || process.cwd(), sessionId: raw.session_id || null, raw };
@@ -402,17 +411,17 @@ function handlerFor(opts = {}) {
   if (opts.command) return plain;
   // A project install runs `zn` from the PATH inside zn's start guard (launcher.projectShCommand): a missing zn or Node.js blocks.
   if ((opts.scope || 'user') === 'project') {
-    return (event) => ({ ...plain(), command: launcher.projectShCommand(id, event), commandWindows: launcher.windowsScriptCommand(launcher.projectWindowsScript(id, event), { cmd: true }) });
+    return (event) => ({ ...plain(), command: launcher().projectShCommand(id, event), commandWindows: launcher().windowsScriptCommand(launcher().projectWindowsScript(id, event), { cmd: true }) });
   }
   const platform = opts.platform || process.platform;
   const node = opts.nodePath || process.execPath;
   const runner = opts.runnerPath || cfg.runnerPath();
-  const file = platform === 'win32' ? null : launcher.writeLauncher(id, node, runner, { ...opts, deadlineS: launcher.launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
+  const file = platform === 'win32' ? null : launcher().writeLauncher(id, node, runner, { ...opts, deadlineS: launcher().launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
   return (event) => {
     const h = plain();
-    if (file) h.command = launcher.launcherCommand(file, event, platform);
-    const script = launcher.windowsScript(id, event, node, runner);
-    if (script) h.commandWindows = launcher.windowsScriptCommand(script);
+    if (file) h.command = launcher().launcherCommand(file, event, platform);
+    const script = launcher().windowsScript(id, event, node, runner);
+    if (script) h.commandWindows = launcher().windowsScriptCommand(script);
     return h;
   };
 }
@@ -463,7 +472,7 @@ function uninstall(opts = {}) {
     // The launcher (see handlerFor) is shared by every config of this machine: one uninstall leaves it in place,
     // only the machine-wide uninstall (opts.removeLauncher) deletes it.
     if ((opts.scope || 'user') !== 'project' && opts.removeLauncher === true) {
-      try { fs.unlinkSync(launcher.launcherFile(id, opts)); } catch (_) { /* none */ }
+      try { fs.unlinkSync(launcher().launcherFile(id, opts)); } catch (_) { /* none */ }
     }
   }
   return report;

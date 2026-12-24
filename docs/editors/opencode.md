@@ -1,6 +1,6 @@
 # OpenCode
 
-> **OpenCode 2.x:** OpenCode 2.x runs only plugins written for its own plugin API, and says so: "V1 plugin implementations do not run in V2" (<https://opencode.ai/docs/build/plugins/migrate-v1>). The plugin that `zn hooks install opencode` writes now works on both: OpenCode 1.x and OpenCode 2.x. A plugin written by zn-gate 1.18.0 or earlier is a 1.x plugin, and OpenCode 2.x does not load it, so nothing of zn protects OpenCode there: update zn-gate, run `zn hooks install opencode` again and restart OpenCode. `zn-gate check` tells you when this is the case.
+> **OpenCode 2.x:** OpenCode 2.x runs only plugins written for its own plugin API, and says so: "V1 plugin implementations do not run in V2" (<https://opencode.ai/docs/build/plugins/migrate-v1>). The plugin that `zn hooks install opencode` writes now works on both: OpenCode 1.x and OpenCode 2.x. A plugin written by zn-gate 1.19.0 or earlier is a 1.x plugin, and OpenCode 2.x does not load it, so nothing of zn protects OpenCode there: update zn-gate, run `zn hooks install opencode` again and restart OpenCode. `zn-gate check` tells you when this is the case.
 
 Set up zn-gate in OpenCode in two minutes, then the technical details: the plugin that runs zn's checks inside OpenCode, what it does with tool calls, tool results and chat messages, and what OpenCode does not let zn-gate cover.
 

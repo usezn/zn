@@ -127,7 +127,7 @@ pub struct ServerConfig {
     pub ws_max_frame_bytes: usize,
 
     /// Most WebSocket messages the gateway processes at the same time, across all connections
-    /// (default 16; 0 means the default). The others wait for a free slot.
+    /// (default 16; 0 means the default; at most 10000). The others wait for a free slot.
     #[serde(default = "default_ws_max_inflight_messages")]
     pub ws_max_inflight_messages: usize,
 
@@ -211,6 +211,9 @@ fn default_ws_max_frame_bytes() -> usize {
 pub const DEFAULT_WS_MAX_INFLIGHT_MESSAGES: usize = 16;
 /// Default for `server.ws_max_messages_per_second`.
 pub const DEFAULT_WS_MAX_MESSAGES_PER_SECOND: u32 = 50;
+/// The largest value of `server.ws_max_inflight_messages`. The setting bounds memory, so a value
+/// beyond this is almost certainly a typo, and a semaphore cannot hold an unbounded count anyway.
+pub const MAX_WS_MAX_INFLIGHT_MESSAGES: usize = 10_000;
 fn default_ws_max_inflight_messages() -> usize {
     DEFAULT_WS_MAX_INFLIGHT_MESSAGES
 }
@@ -924,14 +927,58 @@ impl ZnConfig {
         serde_json::from_str(content).map_err(|e| anyhow!(config_parse_problem(file, content, &e)))
     }
 
+    /// Whether a settings file is there to read. `Ok(false)` only when nothing
+    /// exists at `path`. A link that points to nothing, and anything that is
+    /// not a regular file (a folder, a pipe, a socket, a device), is an error:
+    /// `Path::exists` would call the first "absent" and start with defaults,
+    /// and reading the second could block for ever.
+    fn settings_file_present(path: &Path) -> Result<bool> {
+        let shown = crate::user_errors::display_path(path);
+        let link = match std::fs::symlink_metadata(path) {
+            Ok(m) => m.file_type().is_symlink(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            // Unreadable parent folder and the like: the read reports it with its own message.
+            Err(_) => return Ok(true),
+        };
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => Ok(true),
+            Ok(_) => Err(anyhow!(crate::user_errors::config_not_regular(&shown))),
+            Err(e) if link && e.kind() == std::io::ErrorKind::NotFound => {
+                Err(anyhow!(crate::user_errors::config_dangling_link(&shown)))
+            }
+            Err(_) => Ok(true),
+        }
+    }
+
     fn read_settings_file(path: &Path) -> Result<String> {
-        std::fs::read_to_string(path).map_err(|e| {
+        Self::read_regular_text(path).map_err(|e| {
             anyhow!(
                 "zn could not read the settings file {}: {}. Check that the file exists and that this user can read it.",
                 crate::user_errors::display_path(path),
                 crate::user_errors::plain_text(&e.to_string())
             )
         })
+    }
+
+    /// Reads a text file without ever waiting on it: it is opened without
+    /// blocking and checked once open, so a file swapped for a pipe after
+    /// `settings_file_present` is refused too.
+    fn read_regular_text(path: &Path) -> std::io::Result<String> {
+        use std::io::Read;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let mut file = options.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::other("it is not a regular file"));
+        }
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(text)
     }
 
     /// Load configuration from file with environment variable overrides.
@@ -959,7 +1006,7 @@ impl ZnConfig {
             if !is_json {
                 return Err(anyhow!(crate::user_errors::config_not_json(&shown)));
             }
-            if !p.exists() {
+            if !Self::settings_file_present(p)? {
                 return Err(anyhow!(crate::user_errors::config_missing(&shown)));
             }
             let content = Self::read_settings_file(p)?;
@@ -972,7 +1019,7 @@ impl ZnConfig {
             let mut found = None;
             for option in config_options {
                 let option_path = Path::new(option);
-                if option_path.exists() {
+                if Self::settings_file_present(option_path)? {
                     let shown = crate::user_errors::display_path(option_path);
                     let content = Self::read_settings_file(option_path)?;
                     found = Some(Self::parse_text(&shown, &content)?);
@@ -1060,12 +1107,17 @@ impl ZnConfig {
             }
         }
 
-        if let Ok(hashes) = std::env::var("ZN_POLICY_HASHES") {
-            self.engine.allowed_policy_hashes = hashes
+        // A blank list (an unset compose variable) counts as not set: it must not remove the
+        // hashes from the settings file, which would turn policy enforcement off.
+        if let Ok(value) = std::env::var("ZN_POLICY_HASHES") {
+            let hashes: Vec<String> = value
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
+            if !hashes.is_empty() {
+                self.engine.allowed_policy_hashes = hashes;
+            }
         }
 
         if let Ok(key) = std::env::var("ZN_SIGNING_PUBLIC_KEY") {
@@ -1189,6 +1241,14 @@ impl ZnConfig {
                 "server.stdin_max_line_bytes (ZN_STDIN_MAX_LINE_BYTES) must be between 0 and {} (16 MiB), but it is {}. The limit can be lowered, not raised.",
                 MAX_STDIN_MAX_LINE_BYTES,
                 self.server.stdin_max_line_bytes
+            ));
+        }
+
+        if self.server.ws_max_inflight_messages > MAX_WS_MAX_INFLIGHT_MESSAGES {
+            return Err(anyhow!(
+                "server.ws_max_inflight_messages must be between 0 and {}, but it is {}. Use a smaller number of messages processed at once.",
+                MAX_WS_MAX_INFLIGHT_MESSAGES,
+                self.server.ws_max_inflight_messages
             ));
         }
 
@@ -1895,6 +1955,70 @@ mod parse_message_tests {
     }
 
     #[test]
+    fn an_absent_settings_file_is_reported_as_absent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let nothing = dir.path().join("zn.json");
+        assert!(!ZnConfig::settings_file_present(&nothing).expect("absent is not an error"));
+        std::fs::write(&nothing, "{}").expect("write");
+        assert!(ZnConfig::settings_file_present(&nothing).expect("regular file"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_a_dangling_link_refuses_to_start() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("zn.json");
+        std::os::unix::fs::symlink(dir.path().join("gone.json"), &file).expect("link");
+        let err = ZnConfig::settings_file_present(&file).expect_err("not absent, not usable");
+        assert!(err.to_string().contains("points to nothing"), "{err}");
+        let err = ZnConfig::load(Some(&file)).expect_err("no silent defaults");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("zn.json") && msg.contains("points to nothing"),
+            "{msg}"
+        );
+        assert!(!msg.contains("does not exist"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_a_pipe_is_refused_without_waiting() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("zn.json");
+        let c_path = std::ffi::CString::new(file.to_str().expect("utf-8 path")).expect("no nul");
+        // SAFETY: c_path is a valid NUL-terminated path that lives for the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = file.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                ZnConfig::load(Some(&worker))
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            );
+        });
+        let outcome = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the load did not block on the pipe");
+        let msg = outcome.expect_err("a pipe is not a settings file");
+        assert!(msg.contains("not a regular file"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_regular_settings_file_is_still_read() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let real = dir.path().join("real.json");
+        std::fs::write(&real, "{}").expect("write");
+        let file = dir.path().join("zn.json");
+        std::os::unix::fs::symlink(&real, &file).expect("link");
+        assert!(ZnConfig::load(Some(&file)).is_ok());
+    }
+
+    #[test]
     fn a_misspelled_setting_is_reported_with_a_suggestion() {
         let notices = unknown_setting_notices("zn.json", "{\"server\": {\"prot\": 1}}");
         assert_eq!(notices.len(), 1, "{notices:?}");
@@ -1992,6 +2116,33 @@ mod parse_message_tests {
         let notices = checked_setting_notices("zn.json", "{\"server\": {\"prot\": 1}}")
             .expect("other sections only warn");
         assert_eq!(notices.len(), 1, "{notices:?}");
+    }
+
+    #[test]
+    fn a_blank_policy_hashes_variable_keeps_the_list_from_the_file() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("zn.json");
+        let from_file = "a".repeat(64);
+        std::fs::write(
+            &file,
+            format!("{{\"engine\": {{\"allowed_policy_hashes\": [\"{from_file}\"]}}}}"),
+        )
+        .expect("write");
+        for blank in ["", "   ", ",", " , ,"] {
+            let _var = crate::test_support::EnvRestore::set("ZN_POLICY_HASHES", Some(blank));
+            let (config, _) = ZnConfig::load_with_notices(Some(&file)).expect("loads");
+            assert_eq!(
+                config.engine.allowed_policy_hashes,
+                vec![from_file.clone()],
+                "{blank:?}"
+            );
+        }
+        let other = "b".repeat(64);
+        let value = format!(" {other} ,");
+        let _var = crate::test_support::EnvRestore::set("ZN_POLICY_HASHES", Some(&value));
+        let (config, _) = ZnConfig::load_with_notices(Some(&file)).expect("loads");
+        assert_eq!(config.engine.allowed_policy_hashes, vec![other]);
     }
 
     #[test]
@@ -2099,6 +2250,27 @@ mod stdin_line_limit_tests {
         );
         config.server.stdin_max_line_bytes = usize::MAX;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn a_ws_inflight_limit_above_the_maximum_is_refused_with_the_maximum_in_the_message() {
+        let mut config = ZnConfig::default();
+        for ok in [0, 1, 16, MAX_WS_MAX_INFLIGHT_MESSAGES] {
+            config.server.ws_max_inflight_messages = ok;
+            assert!(config.validate().is_ok(), "{ok} must be accepted");
+        }
+        for bad in [
+            MAX_WS_MAX_INFLIGHT_MESSAGES + 1,
+            tokio::sync::Semaphore::MAX_PERMITS + 1,
+            usize::MAX,
+        ] {
+            config.server.ws_max_inflight_messages = bad;
+            let message = config.validate().unwrap_err().to_string();
+            assert!(
+                message.contains("server.ws_max_inflight_messages") && message.contains("10000"),
+                "{message}"
+            );
+        }
     }
 
     #[test]

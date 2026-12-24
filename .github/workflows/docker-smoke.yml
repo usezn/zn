@@ -11,6 +11,7 @@ on:
     branches: [ main ]
     paths:
       - 'Dockerfile'
+      - '.dockerignore'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'src/**'
@@ -20,6 +21,7 @@ on:
     branches: [ next, main, 'release/**' ]
     paths:
       - 'Dockerfile'
+      - '.dockerignore'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'src/**'

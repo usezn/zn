@@ -21,6 +21,8 @@ On a whole log it prints:
   Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
   Tip Hash      : 13dfbfe971a6d6e10403281b044abd0c9aa0bedd26a4ae5d9e6c0460cc020cab
   Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
+
+  Checkpoints   : Ledger has no signed checkpoints
 ```
 
 After the cut, the same command ends with exit code `1`:
@@ -82,6 +84,8 @@ zn-gate evidence --verify
   Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
   Tip Hash      : (none: the log is empty)
   Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
+
+  Checkpoints   : Ledger has no signed checkpoints
 ```
 
 There is no log yet, so there are 0 records and no tip hash (it reads `(none: the log is empty)`). The next decision starts a new chain. The old file stays as `evidence.damaged.jsonl`, and you can open it in a text editor: every line before the cut is a complete record.
@@ -97,6 +101,8 @@ If the whole last line is missing (and not a part of it), the log still verifies
   Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
   Tip Hash      : f6d93d110653f8c374b076e8ab5b6f590ebc91cafc2cc0099ffa3436d7dcd876
   Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
+
+  Checkpoints   : Ledger has no signed checkpoints
 ```
 
 Each record holds a fingerprint of the one before it, so a log that loses records from its end is still a valid chain, only shorter. The check cannot tell you that something used to be there. If you know the log should hold more records than `Total Records` says, compare it with a copy.

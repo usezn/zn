@@ -29,6 +29,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { readRegularText } = require('../read-regular');
 
 // For each program: short flags (no value), short options that take a number, long flags, long options that take a number,
 // and the least number of file names it must be given (so it never reads standard input).
@@ -42,10 +43,11 @@ const SPECS = {
   // No -f, -t, -c, --format or --printf: their arity differs between GNU and BSD stat, so the next word could be a file or a value.
   stat: { short: 'L', num: '', long: ['dereference'], longNum: [], min: 1 },
   diff: { short: 'qsuiEbwBacyN', num: 'UC', long: ['brief', 'report-identical-files', 'ignore-case', 'ignore-all-space', 'ignore-space-change', 'ignore-blank-lines', 'text', 'side-by-side', 'new-file'], longNum: ['unified', 'context'], min: 2 },
-  grep: null, egrep: null, fgrep: null,
+  grep: null,
   echo: { short: 'neE', num: '', long: [], longNum: [], min: 0, noPaths: true },
 };
-// grep, egrep and fgrep: the pattern counts as one of the two words. No -e, -f, -d, -D, -r, -R and no --include and the like:
+// grep: the pattern counts as one of the two words. egrep and fgrep are not listed: many systems ship them as shell scripts
+// that start grep by its bare name, and `grep -E` and `grep -F` do the same job. No -e, -f, -d, -D, -r, -R and no --include and the like:
 // a search never walks a folder, never takes its patterns from a file and never reads standard input.
 SPECS.grep = {
   short: 'iIvwxcLlonqsbHhTEFGaz', num: 'ABCm',
@@ -53,8 +55,6 @@ SPECS.grep = {
     'no-messages', 'byte-offset', 'with-filename', 'no-filename', 'line-number', 'initial-tab', 'text', 'extended-regexp', 'fixed-strings', 'basic-regexp', 'color'],
   longNum: ['max-count', 'after-context', 'before-context', 'context'], min: 2,
 };
-SPECS.egrep = SPECS.grep;
-SPECS.fgrep = SPECS.grep;
 
 const PROGRAMS = new Set(Object.keys(SPECS));
 // Fields Claude Code puts in a Bash call. Any other field (dangerouslyDisableSandbox, a future one) means no auto-allow.
@@ -65,7 +65,7 @@ const HIDDEN_RE = /(^|[\/=])\.[^\/.]/;
 const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env|tfstate|tfvars|service[-_ ]?account|adminsdk|key[^\/]*\.(?:json|jsonc|json5|ya?ml|toml|xml)$|wallet|kubeconfig|\.kube|htpasswd|wp-config|pgpass|my\.cnf|dump|backup|\.sql\.gz|\.jks|keystore|\.kdbx|\.kdb|\.opvault|\.1pif|\.agilekeychain|\.keychain/i;
 const NUMBER_RE = /^[+-]?[0-9]{1,9}$/;
 
-// Allowlist for the programs that read file CONTENT (cat, head, tail, diff, grep, egrep, fgrep). SENSITIVE_RE only knows the names
+// Allowlist for the programs that read file CONTENT (cat, head, tail, diff, grep). SENSITIVE_RE only knows the names
 // somebody thought of, so a content reader is also limited to names known to be ordinary source, text or project metadata:
 // anything else (an unknown extension, a name with no extension that is not on the short list, a backup or dump, a
 // `.conf`/`.ini`/`.properties`/`.log`/`.csv`/`.db` file, a double extension such as `x.json.bak`) gets no auto-allow and Claude
@@ -73,7 +73,7 @@ const NUMBER_RE = /^[+-]?[0-9]{1,9}$/;
 // HIDDEN_RE already refuses them, and so it does for any folder on the path that starts with a dot. SENSITIVE_RE stays as a
 // second guard and wins over the allowlist (`secrets.json` still asks). ls, stat, wc, pwd and echo show names or sizes, not
 // content, so only the deny guard applies to them.
-const CONTENT_PROGRAMS = new Set(['cat', 'head', 'tail', 'diff', 'grep', 'egrep', 'fgrep']);
+const CONTENT_PROGRAMS = new Set(['cat', 'head', 'tail', 'diff', 'grep']);
 const ALLOWED_EXTENSIONS = new Set([
   // source
   'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'py', 'pyi', 'rs', 'go', 'java', 'kt', 'kts', 'scala', 'groovy', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'cs',
@@ -247,11 +247,22 @@ function systemProgram(word) {
   return m && PROGRAMS.has(m[1]) ? m[1] : null;
 }
 
-/** True when the program file exists, is a regular file after symlinks, and is not inside the project folder. */
+/** True when the file starts with "#!": a script, which starts other programs by names it looks up itself. Throws when it cannot be read. */
+function isScript(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const head = Buffer.alloc(2);
+    return fs.readSync(fd, head, 0, 2, 0) === 2 && head.toString('latin1') === '#!';
+  } finally {
+    try { fs.closeSync(fd); } catch (_) { /* closed */ }
+  }
+}
+
+/** True when the program file exists, is a regular file after symlinks, is not a script, and is not inside the project folder. */
 function trustedBinary(word, cwd) {
   const real = realOrNull(word);
   if (!real) return false;
-  try { if (!fs.statSync(real).isFile()) return false; } catch (_) { return false; }
+  try { if (!fs.statSync(real).isFile() || isScript(real)) return false; } catch (_) { return false; }
   if (typeof cwd === 'string' && cwd) {
     const roots = [path.resolve(cwd)];
     const realRoot = realOrNull(cwd);
@@ -262,11 +273,12 @@ function trustedBinary(word, cwd) {
 }
 
 /**
- * True when the command is one plain call of a read-only program by its full system path. With cwd, every file name is also
- * followed through symlinks: the real file must stay inside the project folder, must not be hidden or secret-looking itself,
- * and must be a regular file.
+ * True when the command is one plain call of a read-only program by its full system path. Every file name is also followed
+ * through symlinks: the real file must stay inside the project folder (cwd), must not be hidden or secret-looking itself, and
+ * must be a regular file. Without a project folder nothing can be checked, so it is false (fail closed).
  */
 function isReadOnlyCommand(command, cwd) {
+  if (typeof cwd !== 'string' || !cwd) return false;
   const words = wordsOf(command);
   if (!words || !words.length) return false;
   const program = systemProgram(words[0]);
@@ -279,7 +291,7 @@ function isReadOnlyCommand(command, cwd) {
   if (operands.some(badName)) return false;
   if (spec.noPaths || program === 'pwd') return true;
   // grep's first operand is the pattern, not a file.
-  const files = /grep$/.test(program) ? operands.slice(1) : operands;
+  const files = program === 'grep' ? operands.slice(1) : operands;
   const content = CONTENT_PROGRAMS.has(program);
   if (content && !files.every(plainFileName)) return false;
   if (cwd) {
@@ -308,6 +320,7 @@ function isReadOnlyCommand(command, cwd) {
 // options, pagers and git configuration injection. A name on this list, or starting with one of the prefixes, in the `env` object of
 // the agent's settings refuses the auto-allow. The values are never judged.
 const STARTUP_ENV_NAMES = new Set([
+  'PATH',
   'BASH_ENV', 'ENV', 'PROMPT_COMMAND', 'PS0', 'PS1', 'PS2', 'PS3', 'PS4', 'SHELLOPTS', 'BASHOPTS', 'IFS', 'CDPATH', 'GLOBIGNORE', 'ZDOTDIR',
   'NODE_OPTIONS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB',
   'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'HOSTALIASES', 'RESOLV_HOST_CONF',
@@ -332,22 +345,22 @@ function startupEnvName(env) {
  * refusal (fail closed). Nothing is executed.
  */
 function startupEnvRefusal(cwd, home) {
+  // Without the session folder the project settings files cannot be found, so nothing says the startup variables are clean.
+  if (typeof cwd !== 'string' || !cwd) return 'the request names no project folder, so zn cannot read the project settings for startup variables';
   const files = [];
   const config = process.env.CLAUDE_CONFIG_DIR;
   if (config) files.push(path.join(config, 'settings.json'));
   if (home) files.push(path.join(home, '.claude', 'settings.json'));
-  if (typeof cwd === 'string' && cwd) {
-    let dir = path.resolve(cwd);
-    for (let i = 0; i < 64; i++) {
-      files.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
-      const up = path.dirname(dir);
-      if (up === dir) break;
-      dir = up;
-    }
+  let dir = path.resolve(cwd);
+  for (let i = 0; i < 64; i++) {
+    files.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
   }
   for (const file of [...new Set(files)]) {
     let text;
-    try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+    try { text = readRegularText(file); } catch (e) {
       if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) continue;
       return 'the agent settings file ' + file + ' could not be read, so zn cannot tell whether it sets startup variables';
     }
@@ -376,7 +389,8 @@ function isSafeCall(ev) {
     const ti = ev.raw && ev.raw.tool_input;
     if (!ti || typeof ti !== 'object' || Array.isArray(ti)) return false;
     if (Object.keys(ti).some((k) => !BASH_FIELDS.has(k))) return false;
-    if (ev.raw.tool_input.run_in_background === true) return false;
+    // Only a missing or false run_in_background is a plain foreground call: any other value ("true", 1, null ...) asks.
+    if (ti.run_in_background !== undefined && ti.run_in_background !== false) return false;
     if (typeof ev.cwd !== 'string' || !ev.cwd) return false;
     return isReadOnlyCommand(ti.command, ev.cwd);
   } catch (_) {
@@ -412,7 +426,7 @@ function countAllowed(sessionId, znDir, now = Date.now()) {
     const file = path.join(dir, 'auto-allow.json');
     let data = { sessions: {} };
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const parsed = JSON.parse(readRegularText(file));
       if (parsed && typeof parsed.sessions === 'object' && parsed.sessions !== null && !Array.isArray(parsed.sessions)) data = parsed;
     } catch (_) { /* none yet, or unreadable: start again */ }
     const key = crypto.createHash('sha256').update(String(sessionId || 'unknown')).digest('hex').slice(0, 16);
@@ -464,4 +478,4 @@ function recordAllowed(ev, agentId, home) {
   }
 }
 
-module.exports = { PROGRAMS, plainFileName, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, recordAllowed, EVIDENCE_RULE, wordsOf, startupEnvRefusal };
+module.exports = { PROGRAMS, trustedBinary, plainFileName, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, recordAllowed, EVIDENCE_RULE, wordsOf, startupEnvRefusal };

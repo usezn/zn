@@ -75,6 +75,12 @@ test.before(() => {
   put('proj/x/.env', 'API_KEY=abc\n');       // reached from cwd C:\proj as x\.env
   // A fake key file: the header is built from parts so the fixture carries no literal key marker.
   put('keys/server.pem', '-----BEGIN ' + 'PRIVATE KEY-----\nFAKEFAKEFAKE\n-----END ' + 'PRIVATE KEY-----\n');
+  // /c/lit/server.pem: a certificate for Git Bash (C:\lit), a private key for a native tool (C:\c\lit).
+  const cert = '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n';
+  put('lit/server.pem', cert);
+  put('c/lit/server.pem', '-----BEGIN ' + 'PRIVATE KEY-----\nFAKEFAKEFAKE\n-----END ' + 'PRIVATE KEY-----\n');
+  put('clean/server.pem', cert);
+  put('c/clean/server.pem', cert);
   for (const name of ['existsSync', 'realpathSync', 'statSync', 'openSync', 'readdirSync']) shim(name);
 });
 
@@ -158,6 +164,21 @@ test('Read tool: /c/x/.env is judged under both readings, so a secret in either 
     assert.match(policy.readDenial('/c/x/.env', ROOT_CWD) || '', /holds plain-text secrets/);
     // Neither reading holds one: allowed.
     assert.equal(policy.readDenial('/c/nowhere/.env', ROOT_CWD), null);
+  });
+});
+
+test('shell: a key file or a .env is read under both readings, so a secret in either file is refused', () => {
+  asWindows(() => {
+    for (const powershell of [false, true]) {
+      const o = { ...ROOT_CWD, env: { D: '/c/lit', CLEAN: '/c/clean' }, powershell };
+      for (const cmd of [
+        'cat /c/lit/server.pem', 'cat --file=/c/lit/server.pem', 'cat /c/lit/*.pem', 'cat $D/server.pem', 'cat /c/keys/server.pem',
+        'cat /c/lit/.env', 'cat $D/.env', 'cat /c/x/.env',
+      ]) assert.ok(policy.bashDenial(cmd, o), 'allowed: ' + cmd + ' powershell=' + powershell);
+      for (const cmd of ['cat /c/clean/server.pem', 'cat /c/clean/*.pem', 'cat $CLEAN/server.pem', 'cat /c/clean/.env', 'cat /c/nowhere/server.pem']) {
+        assert.equal(policy.bashDenial(cmd, o), null, cmd + ' powershell=' + powershell);
+      }
+    }
   });
 });
 

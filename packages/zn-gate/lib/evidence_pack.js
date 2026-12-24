@@ -10,7 +10,8 @@
 // even if the log changes while the pack is made. Records are written in log order.
 // A record with no valid UTC time is counted as undated; it is left out when a date range is given
 // and kept otherwise. Without --include-preview the payload_preview field is removed from each
-// record (the other fields are written as JSON, in the same order). With it, the records are the
+// record (the other fields are written as JSON, in the same order), and a line that is not a JSON
+// object is left out, because it may hold preview text. With it, the records are the
 // log lines as they are, the same bytes that the jsonl export writes for them.
 // The Python package (zn_gate/evidence_pack.py) writes the same bytes. The pack folder is 0700 and its
 // files 0600 whatever the umask. "chain verified" in a pack means the chain is intact (no record changed
@@ -474,7 +475,8 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
           keep = (req.since === null || day >= req.since) && (req.until === null || day <= req.until);
         }
         if (!keep) return;
-        if (format.objectsOnly && !isObj) return;
+        // A line that is not a JSON object (a cut-off record) cannot have its preview removed.
+        if ((format.objectsOnly || !includePreview) && !isObj) return;
         // A record is verified when the chain verified up to it: every record before the first break.
         const verified = res.valid === true || index < res.broken_index;
         writeRecord(format.line(raw, isObj ? rec : undefined, { includePreview, index, verified }));

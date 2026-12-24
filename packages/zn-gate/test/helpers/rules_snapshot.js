@@ -77,6 +77,11 @@ const LAYERS = {
   policy: {
     files: [
       'lib/hooks/policy.js',
+      'lib/hooks/policy-paths.js',
+      'lib/hooks/policy-shell.js',
+      'lib/hooks/policy-commands.js',
+      'lib/hooks/find-reach.js',
+      'lib/hooks/level-readings.js',
       'lib/win-path.js',
       'lib/hooks/curl-files.js',
       'lib/broker/files.js',

@@ -33,9 +33,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Scan for secrets
-        uses: usezn/zn@84f85b2ed5bd938d823bc2521d48044eddb2ad84 # v1.15.0
+        uses: usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0
         with:
-          version: '1.15.0'
+          version: '1.18.0'
           mode: scan
           path: '.'
 ```
@@ -66,10 +66,10 @@ jobs:
         with:
           node-version: 22
       - name: Scan for secrets
-        run: npx --yes zn-gate@1.18.0 scan . --format github
+        run: npx --yes zn-gate@1.19.0 scan . --format github
 ```
 
-- The version is pinned in the command (`zn-gate@1.18.0`), so a new release cannot change what your job runs.
+- The version is pinned in the command (`zn-gate@1.19.0`), so a new release cannot change what your job runs.
 - `permissions: contents: read` gives the job nothing else, and `persist-credentials: false` does not leave the token in the checkout.
 - `--format github` prints one `::error` annotation per finding, so it shows next to the code in the job log. The default `text` report works too.
 - To read source files as well, add `--all` to the command.

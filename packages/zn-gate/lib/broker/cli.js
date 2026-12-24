@@ -77,7 +77,8 @@ function needHuman(io, what) {
 }
 
 async function vaultOf(io) {
-  if (!io.vault) io.vault = await deps.loadVault();
+  // The person's own commands (zn secret ..., zn env shadow): ZN_HOME moves the vault here, as for zn unlock.
+  if (!io.vault) io.vault = await deps.loadVault({ environmentHome: true });
   return io.vault;
 }
 

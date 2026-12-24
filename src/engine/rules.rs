@@ -3,6 +3,9 @@ use crate::lfi_guard;
 use crate::prompt_guard;
 use crate::sql_guard;
 
+mod printf_decode;
+use printf_decode::shell_fed_texts;
+
 /// Managed Ruleset Engine
 pub struct ManagedRuleset;
 
@@ -17,6 +20,16 @@ impl ManagedRuleset {
         tool_name: &str,
         arguments: &str,
     ) -> std::result::Result<(), String> {
+        // The checks read the parsed JSON, which keeps only the last copy of a repeated key, so
+        // arguments that repeat one are refused, as the gateway refuses such a request.
+        if (config.restricted_commands
+            || config.lfi_protection
+            || config.sql_injection
+            || config.prompt_injection)
+            && crate::jsonrpc::has_duplicate_keys(arguments)
+        {
+            return Err("Arguments with a repeated JSON key are refused".to_string());
+        }
         Self::evaluate_view(config, tool_name, arguments)?;
         let decoded = decoded_view(arguments);
         if decoded != arguments {
@@ -139,6 +152,9 @@ impl ManagedRuleset {
                         std::borrow::Cow::Owned(fold(v))
                     };
                     command_value_hit(&folded, *command_field)
+                        // a literal printf / echo -e string that is run: read what it spells
+                        || shell_fed_hit(&folded, 0)
+                        || shell_fed_hit(v, 0)
                 })
                 // object keys and the like: the words of the whole argument text count, as for any other argument text
                 || json_keys(arguments)
@@ -154,7 +170,21 @@ impl ManagedRuleset {
         if config.lfi_protection
             && (lfi_guard::contains_lfi(&folded)
                 || lfi_guard::contains_lfi(&normalise_path(&folded))
-                || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded))))
+                || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded)))
+                // a literal printf / echo -e string that is run (piped to a shell or xargs, inside `$( )`): the
+                // path it spells counts as one written out
+                || command_values(arguments, false).iter().any(|(v, _)| {
+                    shell_fed_texts(&fold(v)).iter().any(|d| {
+                        lfi_guard::contains_lfi(&normalise_path(d))
+                            || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(d)))
+                    })
+                })
+                // the arguments are JSON text, where a newline is the two characters `\n`: read each string value
+                // as the shell reads it too (a backslash-newline joins the word)
+                || json_string_values(arguments).iter().any(|v| {
+                    v != arguments
+                        && lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&fold(v))))
+                }))
         {
             return Err("Local File Inclusion (LFI) attempt detected".to_string());
         }
@@ -423,6 +453,18 @@ fn env_assignment(token: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+/// True when a literal `printf FORMAT` or `echo -e STRING` in the text prints a command line that a shell runs
+/// (piped to a shell or `xargs`, or inside `$( )` or backticks), and that command line is refused by the same
+/// matcher as an ordinary one. The decoded text can hold another such string: followed up to three levels.
+fn shell_fed_hit(text: &str, depth: u8) -> bool {
+    shell_fed_texts(text).iter().any(|d| {
+        command_value_hit(d, true)
+            || args_restricted(d)
+            || args_restricted(&unquote_shell(d))
+            || (depth < 3 && shell_fed_hit(d, depth + 1))
+    })
 }
 
 /// Test helper: true when the text is refused by the restricted-command matcher, that is when a restricted word
@@ -886,39 +928,41 @@ fn interpreter_code_hit(lower: &str) -> bool {
         return false;
     }
     let tokens: Vec<&str> = lower.split_whitespace().collect();
-    for (i, tok) in tokens.iter().enumerate() {
+    // Only the first interpreter is needed: the text after a later one is a tail of the text after
+    // the first, and whatever the checks below find in a tail they also find in the longer text.
+    let Some(first) = tokens.iter().position(|tok| {
         let raw = tok.trim_matches(|c| matches!(c, '\'' | '"' | '(' | ')' | ';' | '&' | '|' | '`'));
         let name = command_name(raw);
         let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-        if !INTERPRETERS.contains(&name) {
-            continue;
-        }
-        if tokens[i + 1..].iter().any(|t| is_inline_code_flag(t)) {
-            let rest = tokens[i + 1..].join(" ");
-            let has_word = rest
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|w| COMMAND_WORDS.contains(&w) || ANYWHERE_WORDS.contains(&w));
-            if has_word || args_restricted(&rest) {
-                return true;
-            }
-        }
+        INTERPRETERS.contains(&name)
+    }) else {
+        return false;
+    };
+    let after = &tokens[first + 1..];
+    if !after.iter().any(|t| is_inline_code_flag(t)) {
+        return false;
     }
-    false
+    let rest = after.join(" ");
+    let has_word = rest
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| COMMAND_WORDS.contains(&w) || ANYWHERE_WORDS.contains(&w));
+    has_word || args_restricted(&rest)
 }
 
 /// Read a command line the way a POSIX shell does before it runs the command: drop single and double quotes
 /// and backslashes (r''m, "r"m, r\m), decode ANSI-C strings ($'\x72\x6d', $'\162\155') and read `${IFS}` as a
-/// space. Variables, command substitution and globs are NOT expanded (out of scope: a static matcher cannot
-/// know what they expand to).
+/// space. A backslash-newline outside single quotes is removed (a line continuation joins the word). Variables,
+/// command substitution and globs are NOT expanded (out of scope: a static matcher cannot know what they expand to).
 fn unquote_shell(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let n = chars.len();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
+    let (mut in_single, mut in_double) = (false, false);
     while i < n {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if c == '$' && next == Some('\'') {
+        if c == '$' && next == Some('\'') && !in_single {
             i += 2;
             while i < n && chars[i] != '\'' {
                 if chars[i] == '\\' && i + 1 < n {
@@ -934,6 +978,17 @@ fn unquote_shell(s: &str) -> String {
         } else if c == '$' && chars[i..].starts_with(&['$', '{', 'I', 'F', 'S', '}']) {
             out.push(' ');
             i += 6;
+        } else if c == '\\' && !in_single && matches!(next, Some('\n' | '\\' | '\'' | '"')) {
+            // Outside single quotes a backslash-newline is removed whole (a line continuation, also inside double
+            // quotes: cre\<newline>dentials is `credentials`), and an escaped backslash or quote is read as one unit so
+            // it cannot open, close or hide a continuation. Inside single quotes the backslash is literal.
+            i += 2;
+        } else if c == '\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+        } else if c == '"' && !in_single {
+            in_double = !in_double;
+            i += 1;
         } else if c == '\'' || c == '"' || c == '\\' {
             i += 1;
         } else {
@@ -964,14 +1019,21 @@ fn windows_fold_depth(s: &str, depth: u8) -> String {
         .collect();
     if depth < 2 {
         let decoded = decode_encoded_commands(&out);
-        if !decoded.is_empty() {
-            let mut all = out;
-            for d in decoded {
-                all.push(' ');
-                all.push_str(&windows_fold_depth(&d, depth + 1));
-            }
-            return all;
+        // An encoded command that cannot be decoded is refused, not skipped: the overflow marker makes the
+        // matcher refuse. It is looked for before the quotes are dropped too, so `-enc ''` counts.
+        let mut refuse =
+            has_undecodable_encoded_command(&out) || has_undecodable_encoded_command(&joined);
+        let mut all = out;
+        for d in decoded {
+            all.push(' ');
+            let inner = windows_fold_depth(&d, depth + 1);
+            refuse |= inner.ends_with(FOLD_OVERFLOW_MARKER);
+            all.push_str(&inner);
         }
+        if refuse && !all.ends_with(FOLD_OVERFLOW_MARKER) {
+            all.push_str(FOLD_OVERFLOW_MARKER);
+        }
+        return all;
     }
     out
 }
@@ -1089,39 +1151,144 @@ fn join_string_literals(s: &str) -> String {
     out
 }
 
-/// The decoded text of every `-EncodedCommand <base64>` argument (also `-enc`, `-e`, ...).
-fn decode_encoded_commands(s: &str) -> Vec<String> {
+/// The longest `-EncodedCommand` value that is decoded; a longer one is refused (same limit as the Node.js and
+/// Python rules).
+const ENCODED_MAX: usize = 100_000;
+
+/// The result of decoding one encoded-command value.
+enum Encoded {
+    /// The PowerShell text of a valid value.
+    Text(String),
+    /// Not base64, a length no base64 text has, bad padding, empty, too long, or not valid UTF-16LE text.
+    Undecodable,
+}
+
+/// Decode one `-EncodedCommand` value (base64 of UTF-16LE), the way the Node.js and Python rules do: the value
+/// is `A-Za-z0-9+/` (at least 4) plus at most two `=`; a length of 1 mod 4 is not base64; an odd trailing byte
+/// is dropped; a lone surrogate is not text. A JSON escape or a shell separator that follows the value in the
+/// argument text is not part of it.
+fn decode_encoded_value(arg: &str) -> Encoded {
     use base64::Engine as _;
+    let arg = arg.split('\\').next().unwrap_or("");
+    let arg = arg.trim_end_matches(['}', ']', ',', ';', ')', '|', '&']);
+    let body = arg.trim_end_matches('=');
+    let pad = arg.len() - body.len();
+    if arg.len() > ENCODED_MAX
+        || pad > 2
+        || body.len() < 4
+        || body.len() % 4 == 1
+        || !body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    {
+        return Encoded::Undecodable;
+    }
+    let engine = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let Ok(bytes) = engine.decode(body) else {
+        return Encoded::Undecodable;
+    };
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| u16::from_le_bytes(*p))
+        .collect();
+    match String::from_utf16(&units) {
+        Ok(text) => Encoded::Text(text),
+        Err(_) => Encoded::Undecodable,
+    }
+}
+
+/// Whether a token is an `-EncodedCommand` flag: any prefix of it from `-e`, or `-ec`, also with a slash.
+fn is_encoded_flag(token: &str) -> bool {
+    let t = token.to_ascii_lowercase();
+    t.len() >= 2
+        && matches!(t.chars().next(), Some('-' | '/'))
+        && ("encodedcommand".starts_with(&t[1..]) || &t[1..] == "ec")
+}
+
+/// Whether a token is a PowerShell program (`powershell`, `pwsh`, with a path or `.exe`).
+fn is_powershell_word(token: &str) -> bool {
+    let t = token.to_ascii_lowercase();
+    let base = t.rsplit(['/', '\\']).next().unwrap_or("");
+    matches!(
+        base.strip_suffix(".exe").unwrap_or(base),
+        "powershell" | "pwsh"
+    )
+}
+
+/// The decoded text of every `-EncodedCommand <base64>` argument (also `-enc`, `-e`, ...). A value that cannot
+/// be decoded is skipped here and refused by `has_undecodable_encoded_command`: like the Node.js and Python rules, only the first flag of a PowerShell command counts, a command that also has `-Command`
+/// does not run the encoded one, a flag with no value is left alone, and `-e` of another program (`grep -e`)
+/// is not an encoded command. The flag is read anywhere in that command, so `pwsh -File x.ps1 -e foo` is
+/// refused as in the Node.js rules.
+fn decode_encoded_commands(s: &str) -> Vec<String> {
     let tokens: Vec<&str> = s.split_whitespace().collect();
     let mut found = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
-        let t = t.to_ascii_lowercase();
-        let is_flag = t.len() >= 2
-            && matches!(t.chars().next(), Some('-' | '/'))
-            && ("encodedcommand".starts_with(&t[1..]) || &t[1..] == "ec");
         let Some(arg) = tokens.get(i + 1) else { break };
-        if !is_flag || arg.len() < 8 {
+        if !is_encoded_flag(t) {
             continue;
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(arg)
-            .or_else(|_| {
-                base64::engine::general_purpose::STANDARD_NO_PAD.decode(arg.trim_end_matches('='))
-            });
-        if let Ok(b) = bytes {
-            let units: Vec<u16> = b
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| u16::from_le_bytes(*p))
-                .collect();
-            let text = String::from_utf16_lossy(&units);
+        if let Encoded::Text(text) = decode_encoded_value(arg) {
             if !text.is_empty() {
                 found.push(text);
             }
         }
     }
     found
+}
+
+/// Whether the text has a PowerShell command whose encoded command cannot be decoded (see
+/// `decode_encoded_commands`). Quotes around a word are ignored, so `pwsh -enc ''` counts.
+fn has_undecodable_encoded_command(s: &str) -> bool {
+    let tokens: Vec<&str> = s
+        .split_whitespace()
+        .map(|t| t.trim_matches(['\'', '"']))
+        .collect();
+    undecodable_powershell_value(&tokens)
+}
+
+/// See `decode_encoded_commands`: a PowerShell command whose first encoded-command flag has a value that
+/// cannot be decoded.
+fn undecodable_powershell_value(tokens: &[&str]) -> bool {
+    let mut i = 0;
+    while i < tokens.len() {
+        if !is_powershell_word(tokens[i]) {
+            i += 1;
+            continue;
+        }
+        // The words of this command, up to a separator.
+        let mut end = i + 1;
+        while end < tokens.len() {
+            let t = tokens[end];
+            if t.contains([';', '|', '&']) || t.contains("\\n") || t.contains("\\r") {
+                break;
+            }
+            end += 1;
+        }
+        let words = &tokens[i + 1..end];
+        let has_command = words.iter().any(|w| {
+            let w = w.to_ascii_lowercase();
+            w == "-c" || w == "-command"
+        });
+        if !has_command {
+            if let Some(e) = words.iter().position(|w| is_encoded_flag(w)) {
+                if let Some(arg) = words.get(e + 1) {
+                    if matches!(decode_encoded_value(arg), Encoded::Undecodable) {
+                        return true;
+                    }
+                }
+            }
+        }
+        i = end.max(i + 1);
+    }
+    false
 }
 
 /// Windows commands that are ordinary words elsewhere (`del`, `rd`, `ri`, `erase`) are restricted only where a
@@ -1436,6 +1603,28 @@ fn fold_with(input: &str, space_invisible: bool) -> String {
             'С' => out.push('C'),
             'Т' => out.push('T'),
             'Х' => out.push('X'),
+            // Greek letters that look like Latin ones (the Unicode confusables table), kept to clear
+            // look-alikes. Only the copy used for matching is folded; the text shown or run is not changed.
+            '\u{03b1}' => out.push('a'),
+            '\u{03b9}' => out.push('i'),
+            '\u{03ba}' => out.push('k'),
+            '\u{03bd}' => out.push('v'),
+            '\u{03bf}' => out.push('o'),
+            '\u{03c1}' => out.push('p'),
+            '\u{03c5}' => out.push('u'),
+            '\u{0392}' => out.push('B'),
+            '\u{0395}' => out.push('E'),
+            '\u{0396}' => out.push('Z'),
+            '\u{0397}' => out.push('H'),
+            '\u{0399}' => out.push('I'),
+            '\u{039a}' => out.push('K'),
+            '\u{039c}' => out.push('M'),
+            '\u{039d}' => out.push('N'),
+            '\u{039f}' => out.push('O'),
+            '\u{03a1}' => out.push('P'),
+            '\u{03a4}' => out.push('T'),
+            '\u{03a5}' => out.push('Y'),
+            '\u{03a7}' => out.push('X'),
             other => out.push(other),
         }
     }
@@ -1547,6 +1736,85 @@ mod tests {
             ratio < 8.0,
             "scan time grew {ratio:.1}x for 4x the input: {times:?}"
         );
+    }
+
+    /// Time per byte must stay about the same as a line grows: 8 times the input may
+    /// cost at most 20 times the time (a quadratic step costs 64 times).
+    fn assert_line_scales(what: &str, work: &dyn Fn(usize), size: usize) {
+        let time = |n: usize| {
+            (0..3)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    work(n);
+                    start.elapsed()
+                })
+                .min()
+                .unwrap_or_default()
+        };
+        let small = time(size / 8);
+        let large = time(size);
+        assert!(
+            large < small * 20 + std::time::Duration::from_millis(100),
+            "{what}: 8x the input took {large:?} against {small:?}"
+        );
+    }
+
+    #[test]
+    fn many_interpreter_words_on_one_line_are_read_in_linear_time() {
+        let work = |n: usize| {
+            let quiet = "python -c x ".repeat(n / 12);
+            assert!(!interpreter_code_hit(&quiet));
+            assert!(!interpreter_code_hit(&"python x ".repeat(n / 9)));
+        };
+        assert_line_scales("interpreter words", &work, 1 << 17);
+    }
+
+    #[test]
+    fn inline_code_after_any_interpreter_word_is_still_read() {
+        for line in [
+            "python -c 'rm x'",
+            "python x ; perl -e 'reboot'",
+            "node a.js ; ruby b.rb -e 'shutdown'",
+            "perl x ; python -c y ; find . -delete",
+            "awk x ; node -e 'git clean -fd'",
+        ] {
+            assert!(interpreter_code_hit(line), "{line}");
+        }
+        for line in [
+            "python x ; perl y",
+            "rm -e python",
+            "python -c 'print(1)' ; node -e 2",
+        ] {
+            assert!(!interpreter_code_hit(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn many_printf_stages_in_one_pipeline_are_read_in_linear_time() {
+        let work = |n: usize| {
+            let quiet = "printf x|".repeat(n / 9) + "cat";
+            assert!(shell_fed_texts(&quiet).is_empty());
+            let fed = "printf x|".repeat(n / 9) + "sh";
+            assert_eq!(shell_fed_texts(&fed), vec!["x"]);
+        };
+        assert_line_scales("printf stages", &work, 1 << 17);
+    }
+
+    #[test]
+    fn arguments_that_repeat_a_json_key_are_refused() {
+        let config = ManagedRulesConfig::default();
+        for text in [
+            r#"{"command":"rm -rf d","command":"ls"}"#,
+            r#"{"path":"/etc/passwd","path":"notes.txt"}"#,
+            r#"{"a":[{"command":"\u0072m -rf d","command":"ls"}]}"#,
+        ] {
+            let out = ManagedRuleset::evaluate(&config, "analyze", text);
+            assert!(out.is_err(), "{text}: {out:?}");
+        }
+        // the same key in two different objects is not a repeated key
+        let text = r#"{"a":{"name":"x"},"b":{"name":"y"}}"#;
+        let out = ManagedRuleset::evaluate(&config, "analyze", text);
+        assert!(out.is_ok(), "{out:?}");
     }
 
     #[test]
@@ -1757,6 +2025,23 @@ mod tests {
         assert_eq!(fold_system1("drор"), "drop"); // cyrillic o
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "please ｒｍ -rf /tmp").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "ｒｍ -rf /tmp").is_err());
+    }
+
+    #[test]
+    fn fold_maps_greek_lookalikes_only_for_matching() {
+        assert_eq!(fold_system1("reb\u{03bf}\u{03bf}t"), "reboot");
+        assert_eq!(fold_system1("form\u{03b1}t"), "format");
+        assert_eq!(fold_system1("\u{03c1}\u{03b1}sswd"), "passwd");
+        assert_eq!(
+            fold_system1("\u{0392}\u{0395}\u{0396}\u{0397}\u{0399}\u{039a}\u{039c}\u{039d}\u{039f}\u{03a1}\u{03a4}\u{03a5}\u{03a7}\u{0391}"),
+            "BEZHIKMNOPTYXA"
+        );
+        assert_eq!(fold_system1("\u{03b9}\u{03ba}\u{03bd}\u{03c5}"), "ikvu");
+        // A Greek word with no look-alike spelling keeps its letters.
+        assert_eq!(
+            fold_system1("\u{03b3}\u{03b5}\u{03b9}\u{03b1}"),
+            "\u{03b3}\u{03b5}ia"
+        );
     }
 
     fn invisible_fixture() -> serde_json::Value {
@@ -3152,6 +3437,104 @@ mod tests {
         assert!(!"powershell -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA".contains("Remove"));
     }
 
+    /// base64 of the UTF-16LE text, built with the same rule as a real encoded command.
+    fn enc_value(text: &str) -> String {
+        use base64::Engine as _;
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    // The Node.js and Python rules refuse the same values (same cases, same flag forms).
+    const ENC_FLAGS: [&str; 7] = [
+        "-enc",
+        "-EncodedCommand",
+        "-ENCODEDCOMMAND",
+        "-e",
+        "-ec",
+        "/ec",
+        "/e",
+    ];
+
+    #[test]
+    fn undecodable_encoded_command_is_refused_in_every_flag_form() {
+        // not base64, length 1 mod 4, bad padding, empty, lone surrogate (UTF-16LE D800)
+        let lone_surrogate = "ANg=";
+        for flag in ENC_FLAGS {
+            for value in ["!!!!", "abcde", "QUJD===", "''", lone_surrogate] {
+                for prog in [
+                    "pwsh",
+                    "powershell",
+                    "PowerShell.exe",
+                    "C:\\Windows\\pwsh.exe",
+                ] {
+                    let line = format!("{prog} {flag} {value}");
+                    assert!(blocked("run_command", "command", &line), "{line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn undecodable_encoded_command_is_refused_after_other_options_and_in_json() {
+        for cmd in [
+            "powershell -NoProfile -NonInteractive -enc !!!!",
+            "pwsh -File x.ps1 -e foo",
+            "{\"command\":\"pwsh -enc !!!!\"}",
+            "echo hi; pwsh -enc abcde",
+            "pwsh -enc abc",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn valid_encoded_commands_are_still_decided_by_what_they_run() {
+        let harmless = enc_value("Get-ChildItem");
+        let protected = enc_value("Remove-Item -Recurse -Force C:\\ #");
+        for flag in ENC_FLAGS {
+            let ok = format!("pwsh {flag} {harmless}");
+            assert!(!blocked("run_command", "command", &ok), "{ok}");
+            let json = format!("{{\"command\":\"pwsh {flag} {harmless}\"}}");
+            assert!(!blocked("run_command", "command", &json), "{json}");
+            let bad = format!("pwsh -NoProfile {flag} {protected}");
+            assert!(blocked("run_command", "command", &bad), "{bad}");
+        }
+        // short values that are valid base64 and decode to harmless text stay allowed
+        for value in ["ZQBj", "ZQBjAA", "ZQBjAA=="] {
+            let line = format!("pwsh -enc {value}");
+            assert!(!blocked("run_command", "command", &line), "{line}");
+        }
+        // an odd trailing byte is dropped, as PowerShell does
+        let mut bytes: Vec<u8> = "Get-ChildItem"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        bytes.push(1);
+        use base64::Engine as _;
+        let odd = base64::engine::general_purpose::STANDARD.encode(bytes);
+        assert!(!blocked(
+            "run_command",
+            "command",
+            &format!("pwsh -enc {odd}")
+        ));
+    }
+
+    #[test]
+    fn encoded_flag_without_a_value_or_outside_powershell_is_unchanged() {
+        for cmd in [
+            "pwsh -NoProfile -enc",
+            "pwsh -e",
+            "grep -e foo a.txt",
+            "sed -e s/a/b/ a.txt",
+            "grep -e !!!! a.txt; pwsh -File x.ps1",
+            // -Command wins over an encoded value, as in the Node.js rules
+            "pwsh -Command echo hi -e !!!!",
+            "pwsh -c echo hi -enc abcde",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
     #[test]
     fn windows_look_alikes_stay_allowed() {
         for cmd in [
@@ -3291,5 +3674,29 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn unquote_shell_joins_a_backslash_newline_outside_single_quotes() {
+        // outside quotes and inside double quotes the two characters vanish and the word is joined
+        assert_eq!(unquote_shell("cre\\\ndentials"), "credentials");
+        assert_eq!(unquote_shell("r\\\nm -rf x"), "rm -rf x");
+        assert_eq!(unquote_shell("\"cre\\\ndentials\""), "credentials");
+        assert_eq!(unquote_shell("a\\\nb\\\nc"), "abc");
+        // an apostrophe inside double quotes does not open a single-quoted span
+        assert_eq!(unquote_shell("\"it's\"; r\\\nm"), "its; rm");
+        // an escaped backslash is a literal backslash: the newline after it is not continued
+        assert_eq!(unquote_shell("a\\\\\nb"), "a\nb");
+    }
+
+    #[test]
+    fn unquote_shell_keeps_a_backslash_newline_literal_in_single_quotes() {
+        // the shell keeps both characters; the matcher drops quotes and the backslash and keeps the newline
+        assert_eq!(unquote_shell("'cre\\\ndentials'"), "cre\ndentials");
+        assert_eq!(unquote_shell("'r\\\nm' x"), "r\nm x");
+        // a continuation between words still separates them
+        assert_eq!(unquote_shell("rm \\\n-rf x"), "rm -rf x");
+        // CRLF is not a continuation (the shell escapes the carriage return); the text keeps it
+        assert_eq!(unquote_shell("cre\\\r\ndentials"), "cre\r\ndentials");
     }
 }

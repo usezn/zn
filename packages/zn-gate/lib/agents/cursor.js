@@ -51,7 +51,7 @@ const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
 const { askAsDeny, isPlainAsk, askUserAlert, denyUserText } = require('./ask-deny');
-const launcher = require('./launcher');
+const launcher = () => require('./launcher'); // only installing and removing hooks needs it
 const { whichSync } = require('../broker/markers');
 
 const id = 'cursor';
@@ -70,7 +70,18 @@ function parseMaybeJson(s) {
 
 function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const name = raw.hook_event_name;
+  // An event with no readable name (missing, null or renamed) is judged by its shape as the most protective kind: a shell command is
+  // checked as beforeShellExecution, an MCP call as beforeMCPExecution, a file read as beforeReadFile, a tool call as preToolUse.
+  // An MCP call is recognised first: its payload may also carry the server's own command, which is not what the call does.
+  // An empty name is no name.
+  const given = typeof raw.hook_event_name === 'string' && raw.hook_event_name !== '' ? raw.hook_event_name : undefined;
+  const hasKey = (k) => raw[k] !== undefined && raw[k] !== null;
+  const name = given !== undefined ? given
+    : hasKey('tool_name') && hasKey('mcp_server_name') ? 'beforeMCPExecution'
+      : typeof raw.command === 'string' ? 'beforeShellExecution'
+        : hasKey('tool_name') || hasKey('tool_input') ? 'preToolUse'
+          : typeof raw.file_path === 'string' ? 'beforeReadFile'
+            : typeof raw.prompt === 'string' ? 'beforeSubmitPrompt' : undefined;
   const cwd = raw.cwd || (Array.isArray(raw.workspace_roots) && raw.workspace_roots[0]) || process.cwd();
   const base = { cwd, sessionId: raw.conversation_id || null, raw, hookEvent: name };
   if (name === 'beforeReadFile') return { ...base, event: 'pre_tool', tool: 'read', toolName: 'Read', input: { path: raw.file_path, texts: [] } };
@@ -214,19 +225,19 @@ function commandFor(opts = {}) {
   if (opts.command) return cfg.hookCommand(id, opts);
   if ((opts.scope || 'user') === 'project') {
     // `zn` from the PATH inside zn's start guard (launcher.projectShCommand / projectWindowsScript): a missing zn or Node.js blocks.
-    return (event) => (platform === 'win32' ? launcher.windowsScriptCommand(launcher.projectWindowsScript(id, event)) : launcher.projectShCommand(id, event, { platform }));
+    return (event) => (platform === 'win32' ? launcher().windowsScriptCommand(launcher().projectWindowsScript(id, event)) : launcher().projectShCommand(id, event, { platform }));
   }
   const node = opts.nodePath || process.execPath;
   const runner = opts.runnerPath || cfg.runnerPath();
   if (platform === 'win32') {
     // Cursor wraps hook commands in PowerShell: the same three steps, inline.
     return (event) => {
-      const script = launcher.windowsScript(id, event, node, runner);
-      return script ? launcher.windowsScriptCommand(script) : cfg.hookCommandWindows(id, opts);
+      const script = launcher().windowsScript(id, event, node, runner);
+      return script ? launcher().windowsScriptCommand(script) : cfg.hookCommandWindows(id, opts);
     };
   }
-  const file = launcher.writeLauncher(id, node, runner, { ...opts, deadlineS: launcher.launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
-  return (event) => launcher.launcherCommand(file, event, platform);
+  const file = launcher().writeLauncher(id, node, runner, { ...opts, deadlineS: launcher().launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
+  return (event) => launcher().launcherCommand(file, event, platform);
 }
 
 function install(opts = {}) {
@@ -298,7 +309,7 @@ function uninstall(opts = {}) {
     // The launcher (see commandFor) is shared by every config of this machine: one uninstall leaves it in place,
     // only the machine-wide uninstall (opts.removeLauncher) deletes it.
     if ((opts.scope || 'user') !== 'project' && opts.removeLauncher === true) {
-      try { fs.unlinkSync(launcher.launcherFile(id, opts)); } catch (_) { /* none */ }
+      try { fs.unlinkSync(launcher().launcherFile(id, opts)); } catch (_) { /* none */ }
     }
   }
   return report;

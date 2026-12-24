@@ -105,7 +105,7 @@ Every `ZN_` variable you can set, with its default and the package that reads it
 
 | Variable | Default | What it does | Package |
 |---|---|---|---|
-| `ZN_HOME` | `~/.zn` | Folder for zn's own files: stats, the evidence log, pins and hook launchers. | Both |
+| `ZN_HOME` | `~/.zn` | Folder for zn's own files: stats, the evidence log, pins and hook launchers. It also moves the secret vault for the commands you run in your terminal; hooks, `zn run` and the secrets MCP server always use the vault in `~/.zn` in your operating-system account's home folder. | Both |
 | `ZN_CLOUD=1` | Off | Turns the optional cloud check on. | Both |
 | `ZN_API_KEY` | None | API key for the cloud check. Used only when the cloud check is on. | Both |
 | `ZN_LOCAL_ONLY=true` | Off | Never uses the cloud, even when `ZN_CLOUD=1` is set. | Both |
@@ -708,7 +708,7 @@ Writes a folder for an auditor: the records of a period, the result of checking 
 
 The folder holds:
 
-- `records.jsonl`: the records of the period, in log order. Without `--include-preview` the `payload_preview` field is removed from each record, so the text the agent wrote is not in the pack. With it, the records are the log lines as they are.
+- `records.jsonl`: the records of the period, in log order. Without `--include-preview` the `payload_preview` field is removed from each record, so the text the agent wrote is not in the pack, and a line of the log that is not a JSON object (such as a cut-off last record) is left out. With it, the records are the log lines as they are.
 - `--format ocsf`: writes `records.ocsf.jsonl` instead: the same records as OCSF events (the same events as `evidence --export --format ocsf`), with the same preview rule. Lines that are not JSON objects are left out in this format. The jsonl default is the only other format; csv and the Timesketch formats are refused (exit `2`).
 - `chain.json`: the check of the whole log, not only the period: how many records, whether the chain verified (`verified: true` means intact: no record was changed or removed in the middle; it does not show the log was not cut short or rewritten as a whole), the break position, the hash of the last record that verified, and the first and last record of the period with their positions, so you can see the period sits in a checked chain.
 - `summary.json`: the period, how many records, the undated count, the first and last time, and counts by verdict (the verdicts zn-gate records are `allow` and `block`), by agent and by rule id.

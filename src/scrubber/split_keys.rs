@@ -20,7 +20,9 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use super::{aws_key_spans, github_token_spans, shannon_bits, stripe_key_spans, token_re};
+use super::{
+    aws_key_spans, entropy_of, github_token_spans, shannon_bits, stripe_key_spans, token_re,
+};
 
 /// `(prefix, shortest key, longest key or 0 when open-ended)`; lengths include the prefix.
 /// Same table as SPLIT_KEY_PREFIXES in rules.js and rules.py.
@@ -205,8 +207,27 @@ fn prefixes_in(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// A byte that starts the value of an assignment written `NAME==value`: an ASCII letter or digit,
+/// or one of `_ ( [ { $ - + / = %`. Any other byte is not one of them.
+fn starts_value(c: u8) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            b'_' | b'(' | b'[' | b'{' | b'$' | b'-' | b'+' | b'/' | b'=' | b'%'
+        )
+}
+
 /// The text at `p` starts a `NAME=` or `NAME:` assignment (not base64 padding such as `ab==`
 /// at the end of a line).
+///
+/// `==` written right after a name (`ab==`, no space before it) is an assignment only when the
+/// byte after it starts a value: an ASCII letter or digit, or one of `_ ( [ { $ - + / = %`
+/// (`NAME==value`, `NAME==(1)`). After any other byte (the end of the text, white space,
+/// punctuation, and every byte of a non-ASCII character such as U+00A0, U+2028 or U+3000) it is
+/// base64 padding that ends the token, as an Azure `AccountKey=` value ends in prose, in a
+/// connection string or in a JSON string: `...ab== to`, `...ab==;`, `"...ab=="`, `...ab==:`.
+/// Only `=` can be padding: `x:=compute()` is always an assignment. The bytes are read one by
+/// one, never as text, so no character is cut.
 fn starts_assignment(b: &[u8], p: usize) -> bool {
     let n = b.len();
     let mut i = p;
@@ -217,14 +238,20 @@ fn starts_assignment(b: &[u8], p: usize) -> bool {
     while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
         i += 1;
     }
+    let name_end = i;
     while i < n && matches!(b[i], b' ' | b'\t') {
         i += 1;
     }
     if i >= n || !matches!(b[i], b'=' | b':') {
         return false;
     }
+    let op = b[i];
     i += 1;
     if b.get(i) == Some(&b'=') {
+        // `ab==` and then the end of the token: padding, not an assignment.
+        if op == b'=' && name_end + 1 == i && !b.get(i + 1).is_some_and(|&c| starts_value(c)) {
+            return false;
+        }
         let mut j = i + 1;
         while j < n && matches!(b[j], b' ' | b'\t') {
             j += 1;
@@ -497,25 +524,7 @@ fn view_spans(text: &str, log: bool) -> Vec<(usize, usize)> {
         .collect();
     // A token of the view that starts with a table prefix, has a valid length for it, crosses
     // a removed break and looks random, also for formats the rules above do not know.
-    let vb = view.as_bytes();
-    for (ps, pe) in prefixes_in(&view) {
-        let mut e = pe;
-        while e < vb.len() && is_piece(vb[e]) {
-            e += 1;
-        }
-        while e > pe && vb[e - 1] == b'.' {
-            e -= 1;
-        }
-        let len = e - ps;
-        let (lo, hi) = lengths(&view[ps..pe]);
-        if e == pe || len < lo || (hi != 0 && len > hi) {
-            continue;
-        }
-        let (s, oe) = (map[ps], map[e - 1] + 1);
-        if oe - s != len && joined_key_random(&view[ps..e], pe - ps) {
-            out.push((s, oe));
-        }
-    }
+    out.extend(view_token_spans(&view, &map));
     for j in &joins {
         let key = &text[j.key_start..j.key_end];
         let prefix_len = prefixes_in(key).first().map_or(0, |&(_, e)| e);
@@ -526,7 +535,75 @@ fn view_spans(text: &str, log: bool) -> Vec<(usize, usize)> {
     merge(out)
 }
 
-/// Sorted spans with the overlapping ones merged, so `replace_spans` never sees an overlap.
+/// The tokens of the view that start with a table prefix, as spans of the original text (`map`
+/// gives the index there of each byte of the view).
+///
+/// One run of token characters can hold very many prefixes. Their tokens all end where the run
+/// ends, so the first prefix that passes covers every later one, and the run is read only once:
+/// the counts behind the randomness test of `joined_key_random` are reduced from one prefix to
+/// the next instead of being taken again.
+fn view_token_spans(view: &str, map: &[usize]) -> Vec<(usize, usize)> {
+    let vb = view.as_bytes();
+    let prefixes = prefixes_in(view);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < prefixes.len() {
+        let (run_start, first_body) = prefixes[i];
+        let mut run_end = first_body;
+        while run_end < vb.len() && is_piece(vb[run_end]) {
+            run_end += 1;
+        }
+        // Dots that end the run end a sentence.
+        let mut end = run_end;
+        while end > run_start && vb[end - 1] == b'.' {
+            end -= 1;
+        }
+        // The letters and digits of vb[counted..end], by value.
+        let mut counts = [0usize; 256];
+        let mut total = 0;
+        let mut counted = first_body.min(end);
+        for &c in vb[counted..end]
+            .iter()
+            .filter(|c| c.is_ascii_alphanumeric())
+        {
+            counts[c as usize] += 1;
+            total += 1;
+        }
+        let mut found = false;
+        while i < prefixes.len() && prefixes[i].1 <= run_end {
+            let (ps, pe) = prefixes[i];
+            i += 1;
+            if found || pe >= end {
+                continue;
+            }
+            for &c in vb[counted..pe].iter().filter(|c| c.is_ascii_alphanumeric()) {
+                counts[c as usize] -= 1;
+                total -= 1;
+            }
+            counted = pe;
+            let len = end - ps;
+            let (lo, hi) = lengths(&view[ps..pe]);
+            if len < lo || (hi != 0 && len > hi) {
+                continue;
+            }
+            let (s, oe) = (map[ps], map[end - 1] + 1);
+            if oe - s == len {
+                continue;
+            }
+            let has = |from: u8, to: u8| counts[from as usize..=to as usize].iter().any(|&n| n > 0);
+            let classes = usize::from(has(b'a', b'z'))
+                + usize::from(has(b'A', b'Z'))
+                + usize::from(has(b'0', b'9'));
+            if classes >= 2 && entropy_of(&counts, total) >= 3.0 {
+                out.push((s, oe));
+                found = true;
+            }
+        }
+    }
+    out
+}
+
+/// Sorted spans with the overlapping ones merged, so no span overlaps another.
 fn merge(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     spans.sort_unstable();
     let mut out: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
@@ -710,6 +787,79 @@ mod tests {
         }
     }
 
+    /// Every prefix read on its own, to its own end: the plain form of `view_token_spans`.
+    fn token_spans_one_by_one(view: &str, map: &[usize]) -> Vec<(usize, usize)> {
+        let vb = view.as_bytes();
+        let mut out = Vec::new();
+        for (ps, pe) in super::prefixes_in(view) {
+            let mut e = pe;
+            while e < vb.len() && super::is_piece(vb[e]) {
+                e += 1;
+            }
+            while e > pe && vb[e - 1] == b'.' {
+                e -= 1;
+            }
+            let len = e - ps;
+            let (lo, hi) = super::lengths(&view[ps..pe]);
+            if e == pe || len < lo || (hi != 0 && len > hi) {
+                continue;
+            }
+            let (s, oe) = (map[ps], map[e - 1] + 1);
+            if oe - s != len && super::joined_key_random(&view[ps..e], pe - ps) {
+                out.push((s, oe));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_run_read_once_gives_the_spans_of_reading_every_prefix() {
+        // Fictitious pieces: prefixes, low and high variety text, dots and run ends.
+        let pieces = [
+            "sk-",
+            "sk-ant-",
+            "ghp_",
+            "AKIA",
+            "SG.",
+            "hvs.",
+            "dapi",
+            "AccountKey=",
+            "-",
+            "/",
+            ".",
+            "...",
+            " ",
+            "aaaaaaaaaaaa",
+            "Zq9xW2mK7pLd",
+            "FAKEFAKE1234",
+            "0123456789abcdef0123456789abcdef",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut hits = 0;
+        for _ in 0..4000 {
+            let view: String = (0..1 + next(14))
+                .map(|_| pieces[next(pieces.len())])
+                .collect();
+            // The text had one to three characters that the view does not have.
+            let mut removed: Vec<usize> = (0..1 + next(3)).map(|_| next(view.len())).collect();
+            removed.sort_unstable();
+            let map: Vec<usize> = (0..view.len())
+                .map(|i| i + removed.iter().filter(|&&r| r <= i).count())
+                .collect();
+            let plain = super::merge(token_spans_one_by_one(&view, &map));
+            let once = super::merge(super::view_token_spans(&view, &map));
+            assert_eq!(once, plain, "{view:?} without {removed:?}");
+            hits += usize::from(!plain.is_empty());
+        }
+        assert!(hits > 200, "too few cases with a key: {hits}");
+    }
+
     #[test]
     fn spans_never_overlap_and_nothing_panics() {
         let seps = [
@@ -805,5 +955,242 @@ mod tests {
             !out.contains(&key[..10]) && !out.contains(&key[10..]),
             "key left"
         );
+    }
+
+    #[test]
+    fn keys_in_json_strings_cut_by_a_unicode_space_or_zero_width_character_are_redacted_in_logs() {
+        let whsec = format!("whsec_FAKE{}", body(32, ALNUM));
+        let pat = format!("github_pat_FAKE{}", body(78, ALNUM));
+        let seps = [
+            "\u{a0}", "\u{2028}", "\u{2029}", "\u{200b}", "\u{200c}", "\u{200d}", "\u{feff}",
+            "\u{2060}", "\\u00a0", "\\u2028", "\\u2029", "\\u200b", "\\u200c", "\\u200d",
+            "\\ufeff", "\\u2060",
+        ];
+        for (name, key, prefix) in [("whsec", &whsec, 6), ("github_pat", &pat, 11)] {
+            let n = key.len();
+            for sep in seps {
+                for at in [prefix + 1, prefix + 3, 20, 30, n / 2, n - 10, n - 3] {
+                    let text = format!("{}{sep}{}", &key[..at], &key[at..]);
+                    for ctx in [
+                        format!("{{\"event\": \"call\", \"value\": \"{text}\", \"n\": 1}}"),
+                        format!("[\"{text}\"]"),
+                    ] {
+                        let out = Scrubber::redact_for_log(&ctx);
+                        assert!(
+                            leftover(key, prefix, &out).is_none(),
+                            "{name} cut at {at} by {sep:?}: {out:?}"
+                        );
+                        assert!(out.contains("[SECRET_REDACTED]"), "{out:?}");
+                        if ctx.starts_with('{') {
+                            assert!(out.contains("\"event\": \"call\""), "{out:?}");
+                            assert!(out.ends_with(", \"n\": 1}"), "{out:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // A JSON line without a key is written back as it is.
+        let line = "{\"note\": \"caf\\u00e9\\u00a0menu\", \"tab\": \"a\\tb\"}";
+        assert_eq!(Scrubber::redact_for_log(line), line);
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_in_prose_is_redacted() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        assert_eq!(key.len(), 99);
+        let n = key.len();
+        for at in [12, 15, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for ctx in [
+                format!("The storage {a}\n{b} works."),
+                format!("Set {a}\n{b} and restart."),
+                format!("Endpoint=https://fake.example.com;AccountName=fake;{a}\n{b};Suffix=x"),
+            ] {
+                for (api, out) in [
+                    ("scrub", Scrubber::scrub(&ctx)),
+                    ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                ] {
+                    assert!(
+                        leftover(&key, 11, &out).is_none(),
+                        "cut at {at}, {api}: {out:?}"
+                    );
+                }
+            }
+        }
+        // Comparisons and assignments after a wrapped line are still read as code.
+        let code = "result = compute_the_total\nif a == b and c==d:\n    total_value == other\n";
+        assert_eq!(Scrubber::scrub(code), code);
+        assert_eq!(Scrubber::redact_for_log(code), code);
+    }
+
+    #[test]
+    fn padding_after_a_name_ends_the_token_but_a_value_after_it_is_an_assignment() {
+        for ended in [
+            "ab==",
+            "ab== to",
+            "ab==\tto",
+            "ab==\n",
+            "ab==\r\nnext",
+            "ab==;",
+            "ab==,",
+            "ab==.",
+            "ab==)",
+            "ab==]",
+            "ab==}",
+            "ab==\"",
+            "ab=='",
+            "ab==<",
+            "ab==|",
+            "ab==&",
+            "ab==:",
+            "ab==\u{2028}x",
+            "ab==\u{2029}x",
+            "ab==\u{a0}x",
+            "ab==\u{3000}x",
+            "ab==\u{200b}x",
+            "ab==\u{feff}x",
+            "ab==\u{e9}x",
+            "ab==\u{e9}",
+            "ab==\u{2028}",
+            "ab==: x",
+            "ab==:x",
+            "ab==@host",
+            "ab==?",
+            "ab==!",
+            "ab==\\n",
+        ] {
+            assert!(!super::starts_assignment(ended.as_bytes(), 0), "{ended:?}");
+        }
+        for assign in [
+            "NAME==value",
+            "NAME==%41",
+            "NAME==1",
+            "NAME==_v",
+            "NAME==(1)",
+            "NAME==[1]",
+            "NAME=={1}",
+            "NAME==$v",
+            "x:=compute()",
+            "x:= compute()",
+            "x := compute()",
+            "a == b",
+            "NAME=value",
+            "NAME: value",
+        ] {
+            assert!(super::starts_assignment(assign.as_bytes(), 0), "{assign:?}");
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_whatever_follows_the_padding() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [
+                "",
+                " to connect.",
+                "\tto connect",
+                ";Suffix=x",
+                ", next",
+                ".",
+                ")",
+                "\"",
+                "\n",
+                "\nmore prose here",
+            ] {
+                let ctx = format!("Use \"{a}\n{b}{tail}");
+                for (api, out) in [
+                    ("scrub", Scrubber::scrub(&ctx)),
+                    ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                ] {
+                    assert!(
+                        leftover(&key, 11, &out).is_none(),
+                        "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn code_after_a_wrapped_line_is_not_joined_onto_the_key_before_it() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let (a, b) = (&key[..40], &key[40..]);
+        for next in [
+            "x:=compute_the_total()",
+            "total_value==other_value_here",
+            "NAME==value_of_the_name",
+            "result:=compute_everything(a, b)",
+        ] {
+            let ctx = format!("Set {a}\n{b}\n{next}\n");
+            for (api, out) in [
+                ("scrub", Scrubber::scrub(&ctx)),
+                ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+            ] {
+                assert!(out.ends_with(&format!("\n{next}\n")), "{api}: {out:?}");
+                assert!(leftover(&key, 11, &out).is_none(), "{api}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_before_a_colon_or_an_at_sign() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [":", ": ", ":x", ": next", "@host", "?", "!", "\\n"] {
+                for ctx in [
+                    format!("Use {a}\n{b}{tail}"),
+                    format!("Use \"{a}\n{b}{tail}\""),
+                ] {
+                    for (api, out) in [
+                        ("scrub", Scrubber::scrub(&ctx)),
+                        ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                    ] {
+                        assert!(
+                            leftover(&key, 11, &out).is_none(),
+                            "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_before_a_non_ascii_character() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [
+                "\u{2028}",
+                "\u{2029}",
+                "\u{a0}",
+                "\u{3000}",
+                "\u{200b}",
+                "\u{feff}",
+                "\u{e9}",
+                "\u{2028}x",
+                "\u{e9}t\u{e9}",
+            ] {
+                for ctx in [
+                    format!("Use {a}\n{b}{tail}"),
+                    format!("Use \"{a}\n{b}{tail} end\""),
+                ] {
+                    for (api, out) in [
+                        ("scrub", Scrubber::scrub(&ctx)),
+                        ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                    ] {
+                        assert!(
+                            leftover(&key, 11, &out).is_none(),
+                            "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

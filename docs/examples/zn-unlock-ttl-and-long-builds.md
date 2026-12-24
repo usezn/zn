@@ -11,7 +11,7 @@ npx -y zn-gate unlock --ttl 6h --idle 2h
 ```
 
 ```text
-Vault unlocked: locks after 120 min idle, or at 19:13 (in 6 h) at the latest. Run `npx -y zn-gate@1.18.0 lock` to lock now.
+Vault unlocked: locks after 120 min idle, or at 19:13 (in 6 h) at the latest. Run `npx -y zn-gate@1.19.0 lock` to lock now.
 ```
 
 - `--ttl` is the most time the vault stays open, whatever the use. The default is `8h`. When it runs out, the vault locks, even while you are using it.
@@ -33,14 +33,23 @@ npx -y zn-gate vault status
 ```
 
 ```text
-Vault: unlocked (backend passphrase, locks after 120 min idle, or at 19:13 (in 6 h) at the latest, zn-gate 1.18.0)
+Vault: unlocked (backend passphrase, locks after 120 min idle, or at 19:13 (in 6 h) at the latest, zn-gate 1.19.0)
 ```
 
 (A second line names the folder of the vault and is left out here.) You cannot change the limits of a vault that is already open. A second `unlock` stops with `The vault is already unlocked, so there is nothing to do.` and exit code `1`. Run `lock` first, then unlock again with the new values.
 
 ## What happens to a command that is already running
 
-The vault gives a secret to a program when `zn run` starts it. A test with `--ttl 2m` shows what that means. A script was started with `zn run` just after the unlock. It checks that the key is in its environment, sleeps for 150 seconds, and checks again. It wrote one line to a file at each check:
+The vault gives a secret to a program when `zn run` starts it. A test with `--ttl 2m` shows what that means. A script was started with `zn run` just after the unlock. It checks that the key is in its environment, sleeps for 150 seconds, and checks again.
+
+To repeat this test, do these steps in a real terminal first:
+
+- Store the value with `zn secret set EXAMPLE_API_KEY`. It asks for the value at a hidden prompt, so it cannot be piped in.
+- Unlock the vault in a terminal of its own with `zn unlock --foreground --ttl 2m`. The first time a command uses a secret, zn asks there, and only there, to allow it. Answer `y`.
+- Keep the script outside your project folder, in a folder on your PATH. zn does not give a secret to a script that sits in the project folder.
+- Allow the script by its name with `zn secret allow EXAMPLE_API_KEY --command check-key.sh`, then start it with `zn run --secrets EXAMPLE_API_KEY -- check-key.sh`.
+
+The script wrote one line to a file at each check:
 
 ```text
 13:10:05 step 1: key present
@@ -56,7 +65,7 @@ Vault: locked (backend passphrase)
 The running program kept what it had been given and ended normally, with exit code `0`. What the lock stops is the next request. A second `zn run` after the lock stops with exit code `1` and runs nothing:
 
 ```text
-zn run: Your secret vault is locked. Unlock it in this terminal with: npx -y zn-gate@1.18.0 unlock. Then run this command again.
+zn run: Your secret vault is locked. Unlock it in this terminal with: npx -y zn-gate@1.19.0 unlock. Then run this command again.
 ```
 
 So the choice depends on the shape of the work:

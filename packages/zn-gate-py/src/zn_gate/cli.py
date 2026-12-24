@@ -452,8 +452,12 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
     return violations
 
 
-def _home_mcp_files() -> List[Path]:
-    """The user's own MCP configuration files that exist on this computer."""
+def _home_mcp_files(skipped: Optional[List[Dict[str, str]]] = None) -> List[Path]:
+    """The user's own MCP configuration files that exist on this computer.
+
+    A file whose link points outside the home folder (or cannot be followed) is not read; when `skipped` is given
+    it is listed there with the reason, so the scan does not report it as clean.
+    """
     home = Path.home()
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
     codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
@@ -486,9 +490,17 @@ def _home_mcp_files() -> List[Path]:
             try:
                 c.resolve().relative_to(real_home)
             except ValueError:
+                if skipped is not None and os.path.lexists(c):
+                    skipped.append({"file": _home_display(c), "reason": "skipped: link points outside your home folder"})
+                continue
+            except (OSError, RuntimeError):
+                if skipped is not None and os.path.lexists(c):
+                    skipped.append({"file": _home_display(c), "reason": "skipped: link cannot be resolved"})
                 continue
             if c.is_file():
                 out.append(c)
+            elif skipped is not None and c.is_symlink():
+                skipped.append({"file": _home_display(c), "reason": "skipped: link cannot be resolved"})
         except OSError:
             continue
     return out
@@ -644,10 +656,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
                     files_to_scan.append(p)
 
     home_files = set()
+    home_skipped: List[Dict[str, str]] = []
     mcp_only_files = set()
     if getattr(args, "include_home", False):
         queued = {str(f.resolve()) for f in files_to_scan}
-        for hf in _home_mcp_files():
+        for hf in _home_mcp_files(home_skipped):
             home_files.add(str(hf))
             if str(hf.resolve()) in queued:
                 continue
@@ -659,7 +672,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 pass
 
     all_violations: List[Dict[str, Any]] = []
-    skipped: List[Dict[str, str]] = list(linked_env)
+    skipped: List[Dict[str, str]] = list(home_skipped) + list(linked_env)
     scanned = 0
     for fp in files_to_scan:
         shown = _home_display(fp) if str(fp) in home_files else str(fp)
@@ -962,6 +975,11 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
 
 
 def cmd_evidence(args: argparse.Namespace) -> int:
+    # An empty value is an error: ignoring it would run a weaker check (an unset variable in a script).
+    for name in ("anchor", "key_dir", "expect_key"):
+        if getattr(args, name, None) == "":
+            print(f"zn-gate: --{name.replace('_', '-')} needs a value.", file=sys.stderr)
+            return 2
     if getattr(args, "check", None) and getattr(args, "pack_action", None) != "pack":
         print("zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.", file=sys.stderr)
         return 2
@@ -1485,7 +1503,11 @@ def main() -> int:
         return run_reach_history(sys.argv[2:])
     # A help request is answered, not refused: the pointer to the npm package goes to
     # stdout with exit code 0, like the help of every other command.
-    wants_help = any(a in ("-h", "--help") for a in sys.argv[2:])
+    # Options after "--" belong to the command to be run (zn-gate run -- cmd -h), not to zn-gate.
+    own = sys.argv[2:]
+    if "--" in own:
+        own = own[:own.index("--")]
+    wants_help = any(a in ("-h", "--help") for a in own)
     if first in NPM_ONLY_SIMPLE_COMMANDS:
         if wants_help:
             sys.stdout.write(npm_only_simple_message(first))

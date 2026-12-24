@@ -68,7 +68,8 @@ test('locked: a cut tail is reported after the next unlock, and the warning surv
   assert.match(r.error, /changed behind the vault/);
   assert.match(r.error, /truncated/);
   for (let i = 0; i < 2; i++) {
-    await h.set(10 + i);
+    // Nothing is appended past a marked log: ordinary writes are refused until the log is accepted.
+    await assert.rejects(h.set(10 + i), /Nothing was written past it/);
     await h.lock();
     await h.unlock();
     const again = await h.c.auditVerify();
@@ -82,24 +83,29 @@ test('unlocked: a cut tail followed by an ordinary audit event is still reported
   for (let i = 0; i < 4; i++) await h.set(i);
   assert.strictEqual((await h.c.auditVerify()).ok, true);
   h.cut(2);
-  await h.set(20);
+  await assert.rejects(h.set(20), /Nothing was written past it/);
   const r = await h.c.auditVerify();
   assert.strictEqual(r.ok, false, JSON.stringify(r));
   assert.strictEqual(r.tampered, true);
-  await h.set(21);
+  const marked = fs.readFileSync(h.file(), 'utf8');
+  await assert.rejects(h.set(21), /Nothing was written past it/, 'a later ordinary write is refused too');
+  assert.strictEqual(fs.readFileSync(h.file(), 'utf8'), marked, 'nothing is appended past a marked log');
   assert.strictEqual((await h.c.auditVerify()).ok, false);
   await h.lock();
   await h.unlock();
   assert.strictEqual((await h.c.auditVerify()).ok, false, 'still reported after lock and unlock');
 });
 
-test('a cut followed by enough new records to reach the old length is reported by MAC', async (t) => {
+test('a cut cannot be refilled by later writes: they are refused and the cut is still reported', async (t) => {
   const h = await harness(t);
   for (let i = 0; i < 3; i++) await h.set(i);
   const before = h.lines().length;
   h.cut(2);
-  for (let i = 0; i < 6; i++) await h.set(30 + i);
-  assert.ok(h.lines().length >= before);
+  await assert.rejects(h.set(29), /Nothing was written past it/);
+  const cut = h.lines().length;
+  for (let i = 0; i < 6; i++) await assert.rejects(h.set(30 + i), /Nothing was written past it/);
+  assert.strictEqual(h.lines().length, cut, 'the log does not grow back to its old length');
+  assert.ok(cut < before);
   const r = await h.c.auditVerify();
   assert.strictEqual(r.ok, false);
   assert.strictEqual(r.tampered, true);
@@ -110,7 +116,7 @@ test('the checkpoint is not moved to a forged tail', async (t) => {
   for (let i = 0; i < 4; i++) await h.set(i);
   const head = h.lines().length;
   h.cut(2);
-  await h.set(40);
+  await assert.rejects(h.set(40), /Nothing was written past it/);
   await h.lock();
   // The vault still expects the original last record, whatever the log now ends with.
   await h.unlock();
@@ -123,7 +129,7 @@ test('acknowledge: only after confirmation, it accepts the log as it is and leav
   const h = await harness(t);
   for (let i = 0; i < 4; i++) await h.set(i);
   h.cut(2);
-  await h.set(50);
+  await assert.rejects(h.set(50), /Nothing was written past it/);
   assert.strictEqual((await h.c.auditVerify()).ok, false);
   h.setAnswer(false);
   await assert.rejects(() => h.c.auditAcknowledge(), /declined/);
@@ -146,7 +152,7 @@ test('acknowledge refuses when the chain itself is broken', async (t) => {
   const h = await harness(t);
   for (let i = 0; i < 4; i++) await h.set(i);
   h.cut(1);
-  await h.set(60);
+  await assert.rejects(h.set(60), /Nothing was written past it/);
   const lines = h.lines();
   const rec = JSON.parse(lines[1]);
   rec.decision = 'deny';
@@ -161,8 +167,15 @@ test('a log that cannot be read at its end is reported, not skipped', async (t) 
   for (let i = 0; i < 2; i++) await h.set(i);
   await h.lock();
   fs.appendFileSync(h.file(), '{"not json\n');
-  await assert.rejects(() => h.unlock(), /cannot be read/);
-  assert.strictEqual(h.srv, null);
+  // The vault starts, so that the user can look into the change, but it stores the warning and writes
+  // no unlock record past a log it could not read.
+  const unreadable = fs.readFileSync(h.file(), 'utf8');
+  await h.unlock();
+  const first = await h.c.auditVerify();
+  assert.strictEqual(first.ok, false);
+  assert.strictEqual(first.tampered, true);
+  assert.strictEqual(fs.readFileSync(h.file(), 'utf8'), unreadable, 'nothing is appended past the unreadable line');
+  await h.lock();
   // The warning is stored: once the tail is readable again (here: the bad line removed), verify still reports it.
   fs.writeFileSync(h.file(), h.lines().slice(0, -1).join('\n') + '\n');
   await h.unlock();

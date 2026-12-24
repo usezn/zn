@@ -181,6 +181,27 @@ test('a device path that names no drive is refused, not read through (win32)', (
   });
 });
 
+test('doubled extended-length and device prefixes are refused like the single forms (win32)', () => {
+  asWindows(() => {
+    const forms = [
+      '\\\\\\\\?\\\\C:\\\\Users\\\\x\\\\.zn\\\\config.json',
+      '\\\\\\\\.\\\\C:\\\\Users\\\\x\\\\.zn\\\\config.json',
+      '\\\\\\\\?\\\\UNC\\\\localhost\\\\c$\\\\Users\\\\x\\\\.zn\\\\config.json',
+      '\\\\\\\\.\\\\UNC\\\\127.0.0.1\\\\C$\\\\Users\\\\x\\\\.zn\\\\config.json',
+    ];
+    for (const t of forms) {
+      assert.ok(policy.readDenial(t, O), 'read allowed: ' + t);
+      assert.ok(policy.writeDenial(t, O), 'write allowed: ' + t);
+    }
+    assert.ok(policy.readDenial('\\\\\\\\?\\\\Volume{0d1e}\\\\Users\\\\x\\\\.zn\\\\config.json', O));
+    assert.ok(policy.readDenial('\\\\\\\\.\\\\PhysicalDrive0', O));
+    // Controls: another host share, the null device and a project file in the doubled form stay allowed.
+    assert.equal(policy.readDenial('\\\\\\\\server\\\\share\\\\x', O), null);
+    assert.equal(policy.readDenial('\\\\\\\\.\\\\NUL', O), null);
+    assert.equal(policy.readDenial('\\\\\\\\?\\\\C:\\\\Users\\\\x\\\\proj\\\\notes.txt', O), null);
+  });
+});
+
 test('ordinary project paths in the same spellings stay allowed (win32)', () => {
   asWindows(() => {
     assert.equal(policy.readDenial('/c/Users/x/proj/src/index.js', O), null);
@@ -188,6 +209,34 @@ test('ordinary project paths in the same spellings stay allowed (win32)', () => 
     assert.equal(policy.writeDenial('/c/Users/x/proj/out/report.txt', O), null);
     assert.equal(policy.bashDenial('rm -rf /c/Users/x/proj/build', O), null);
     assert.equal(policy.bashDenial('rm -rf \\\\localhost\\c$\\Users\\x\\proj\\dist', O), null);
+  });
+});
+
+test('a shell word is judged as typed and as mapped, so a path protected in only one reading is refused (win32)', () => {
+  // The home of another user of the WSL side: a Linux program opens the text as it stands. The hook runs as x.
+  const wsl = '/mnt/c/Users/alice/';
+  asWindows(() => {
+    for (const powershell of [false, true]) {
+      const o = { ...O, powershell, env: { OTHER: '/mnt/c/Users/alice' } };
+      for (const cmd of [
+        'cat ' + wsl + '.zn/vault/secrets.age', 'wsl cat ' + wsl + '.npmrc', 'rm -rf ' + wsl + '.zn', 'cp notes.txt ' + wsl + '.zn/config.json',
+        'echo x > ' + wsl + '.claude/plugins/p/a.js', 'cat --file=' + wsl + '.zn/config.json', 'git show HEAD:' + wsl + '.zn/config.json',
+        // The mapped reading of these two is only a name (a key file that does not exist, a .env): the literal one is ~/.zn.
+        'cat ' + wsl + '.zn/backup.key', 'cat ' + wsl + '.zn/.env',
+        // The variable comes from the environment.
+        'cat $OTHER/.zn/config.json',
+      ]) assert.ok(policy.bashDenial(cmd, o), 'allowed: ' + cmd + ' powershell=' + powershell);
+      for (const cmd of ['cat ' + wsl + 'proj/readme.md', 'rm -rf ' + wsl + 'proj/build', 'cat /c/Users/x/proj/a.js', 'cp a.txt /mnt/c/Users/x/proj/b.txt', 'node $OTHER/proj/a.js']) {
+        assert.equal(policy.bashDenial(cmd, o), null, cmd + ' powershell=' + powershell);
+      }
+    }
+    const env = { OTHER: '/mnt/c/Users/alice' };
+    assert.ok(policy.readDenial('$OTHER/.zn/config.json', { ...O, env }));
+    assert.equal(policy.classifyWord(wsl + '.zn/config.json', O).kind, 'zn_state');
+    // Two readings, two classes: the stricter one is given.
+    assert.equal(policy.classifyWord(wsl + '.zn/.env', O).kind, 'zn_state');
+    assert.equal(policy.classifyWord('/c/Users/x/.zn/config.json', O).kind, 'zn_state');
+    assert.equal(policy.classifyWord(wsl + 'proj/readme.md', O), null);
   });
 });
 

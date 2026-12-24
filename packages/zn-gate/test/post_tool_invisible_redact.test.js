@@ -112,6 +112,10 @@ test('the hook removes exactly the characters the rules count as invisible', () 
   for (const [from, to] of ranges) {
     for (let cp = from; cp <= to; cp++) {
       if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+      // Decision: ESC, U+009B and U+009D are skipped here. They are not invisible characters (the hook's list does
+      // not remove them), but they start a terminal escape sequence (CSI, OSC) that the rules remove as a whole
+      // from the matching views. Their masking is tested in test/redact_ansi*.test.js.
+      if (cp === 0x9B || cp === 0x9D || cp === 0x1B) continue;
       const p = probe(cp);
       if (p.rules !== p.hook) assert.fail('U+' + cp.toString(16).toUpperCase() + ' differs: rules ' + p.rules + ', hook ' + p.hook);
     }

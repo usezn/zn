@@ -48,7 +48,7 @@ test('credential paths are found through ~, $HOME, ${HOME}, %USERPROFILE% and $e
   }
 });
 
-test('a link inside the project to a credential file is the credential file', { skip: WIN }, (t) => {
+test('a link inside the project to a credential file is the credential file', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   const { home, proj } = tmpHome(t);
   fs.mkdirSync(path.join(home, '.aws'));
   fs.writeFileSync(path.join(home, '.aws', 'credentials'), 'x\n');
@@ -250,6 +250,9 @@ test('the agents hook and plugin configuration cannot be written, but can be rea
     path.join(proj, '.claude', 'settings.local.json'),
     path.join(home, '.codex', 'hooks.json'),
     path.join(home, '.cursor', 'hooks.json'),
+    path.join(proj, '.agents', 'mcp_config.json'),
+    path.join(home, '.gemini', 'config', 'mcp_config.json'),
+    path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
     path.join(proj, 'opencode.json'),
     path.join(home, '.config', 'opencode', 'plugins', 'zn-gate.js'),
     path.join(proj, '.opencode', 'plugins', 'zn-gate.js'),
@@ -266,6 +269,9 @@ test('shell commands cannot write the agents hook configuration', (t) => {
   const opts = { home, cwd: proj, env: {} };
   assert.match(policy.bashDenial('echo {} > ~/.claude/settings.json', opts), /protected/);
   assert.match(policy.bashDenial('sed -i s/a/b/ ~/.cursor/hooks.json', opts), /protected/);
+  assert.match(policy.bashDenial('echo {} > ~/.gemini/config/mcp_config.json', opts), /protected/);
+  assert.match(policy.bashDenial('sed -i s/a/b/ .agents/mcp_config.json', opts), /protected/);
+  assert.equal(policy.bashDenial('cat ~/.gemini/config/mcp_config.json', opts), null, 'reading is allowed');
   assert.match(policy.bashDenial('cat ~/.claude/settings.json > /dev/null; rm ~/.claude/settings.json', opts), /protected/);
   assert.match(policy.bashDenial('python3 -c "open(\'.cursor/hooks.json\',\'w\')"', opts), /protected/);
   assert.equal(policy.bashDenial('cat ~/.claude/settings.json', opts), null, 'reading is allowed');
@@ -361,7 +367,7 @@ test('a project folder named like an agent folder is not the agent plugin folder
   assert.match(policy.writeDenial(path.join(proj, '.agents', 'plugins', 'p', 'hooks.json'), opts), /protected/);
 });
 
-test('~/.zn and the plugin folders through a linked home or project: the real path is protected too', { skip: WIN }, (t) => {
+test('~/.zn and the plugin folders through a linked home or project: the real path is protected too', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   const base = tempDir(t, 'zn-linkhome-');
   const realHome = path.join(base, 'data', 'u');
   fs.mkdirSync(realHome, { recursive: true });
@@ -467,7 +473,7 @@ test('env -C, git -C and find -delete or -exec rm under the home folder are foll
   }
 });
 
-test('a linked agent configuration or plugin folder (dotfiles) is protected at its real place too', { skip: WIN }, (t) => {
+test('a linked agent configuration or plugin folder (dotfiles) is protected at its real place too', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   // For each agent: the configuration folder linked elsewhere, and (separately) only its plugin folder linked elsewhere.
   for (const [conf, sub] of [['.claude', 'plugins'], ['.codex', 'plugins'], ['.cursor', 'plugins'], ['.zcode/cli', 'plugins'],
     ['.gemini/config', 'plugins'], ['.gemini/antigravity-cli', 'plugins']]) {
@@ -500,7 +506,7 @@ test('a linked agent configuration or plugin folder (dotfiles) is protected at i
   }
 });
 
-test('a linked Gemini or ZCode configuration folder keeps its plugin state protected at its real place', { skip: WIN }, (t) => {
+test('a linked Gemini or ZCode configuration folder keeps its plugin state protected at its real place', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   const { home, proj } = tmpHome(t);
   const elsewhere = tempDir(t, 'zn-dotfiles-');
   const opts = { home, cwd: proj, env: { HOME: home } };
@@ -515,7 +521,7 @@ test('a linked Gemini or ZCode configuration folder keeps its plugin state prote
   assert.equal(policy.writeDenial(path.join(elsewhere, 'gemini', 'notes.md'), opts), null);
 });
 
-test('a linked plugin folder named by CLAUDE_CONFIG_DIR or CODEX_HOME is protected at its real place', { skip: WIN }, (t) => {
+test('a linked plugin folder named by CLAUDE_CONFIG_DIR or CODEX_HOME is protected at its real place', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
     const { home, proj } = tmpHome(t);
     const elsewhere = tempDir(t, 'zn-dotfiles-');
@@ -580,7 +586,7 @@ test('Cursor preToolUse checks the file a write, delete or grep names, and fails
   assert.equal(noPath.output.permission, 'deny', 'a write whose path cannot be read is refused');
 });
 
-test('Cursor install: failClosed on beforeReadFile and beforeSubmitPrompt, and a matcher on preToolUse', { skip: process.platform === 'win32' }, (t) => {
+test('Cursor install: failClosed on beforeReadFile and beforeSubmitPrompt, and a matcher on preToolUse', { skip: process.platform === 'win32' && 'checks the POSIX sh launcher commands written for Cursor' }, (t) => {
   const { home, proj } = tmpHome(t);
   cursor.install({ home, scope: 'user', nodePath: process.execPath, runnerPath: '/opt/zn/runner.js' });
   const data = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'hooks.json'), 'utf8'));
@@ -616,7 +622,7 @@ test('OpenCode plugin: only known actions are acted on, and a project plugin nam
 
 /* ------------------------------ install files ------------------------------ */
 
-test('config files: a symlinked file is written through, its mode is kept, and bad content is refused', { skip: WIN }, (t) => {
+test('config files: a symlinked file is written through, its mode is kept, and bad content is refused', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   const dir = tempDir(t, 'zn-cfg-');
   const target = path.join(dir, 'real.json');
   const link = path.join(dir, 'link.json');

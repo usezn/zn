@@ -31,7 +31,7 @@ function setup(t) {
   return { dir, file, key, tool: posix ? stub(dir) : null, log: path.join(dir, 'cosign.log') };
 }
 
-test('ZN_LOCAL_ONLY without the offline setting: cosign is not started, file is not verified', { skip: !posix }, (t) => {
+test('ZN_LOCAL_ONLY without the offline setting: cosign is not started, file is not verified', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const e = setup(t);
   const before = process.env.ZN_LOCAL_ONLY;
   process.env.ZN_LOCAL_ONLY = '1';
@@ -48,14 +48,14 @@ test('ZN_LOCAL_ONLY without the offline setting: cosign is not started, file is 
   }
 });
 
-test('ZN_LOCAL_ONLY with the offline setting: cosign runs with the log check off', { skip: !posix }, (t) => {
+test('ZN_LOCAL_ONLY with the offline setting: cosign runs with the log check off', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const e = setup(t);
   const settings = sig.settingsOf({ instructionSignatures: true, instructionSignatureKey: e.key, instructionSignatureOffline: true });
   assert.equal(sig.statusOf(e.file, settings, { tool: e.tool, localOnly: true }), 'verified');
   assert.match(fs.readFileSync(e.log, 'utf8'), /--insecure-ignore-tlog=true/);
 });
 
-test('without ZN_LOCAL_ONLY nothing changes (control)', { skip: !posix }, (t) => {
+test('without ZN_LOCAL_ONLY nothing changes (control)', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const e = setup(t);
   const settings = sig.settingsOf({ instructionSignatures: true, instructionSignatureKey: e.key });
   assert.equal(sig.statusOf(e.file, settings, { tool: e.tool, localOnly: false }), 'verified');

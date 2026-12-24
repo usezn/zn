@@ -251,7 +251,7 @@ CI also runs `node .github/scripts/check-rule-versions.mjs`, which fails when th
 
 When adding new detection rules:
 1. Ensure the rule ID follows naming conventions (`pi:name`, `evasion:name`, `exfil:name`, `indirect:name`).
-2. Add the rule to **both** `packages/zn-gate/lib/rules.js` and `packages/zn-gate-py/src/zn_gate/rules.py`.
+2. Add the rule to **both** `packages/zn-gate/lib/rules.js` and `packages/zn-gate-py/src/zn_gate/rules.py`. The Python provider token formats and credential value checks are in `_rules_credentials.py`, next to `rules.py`.
 3. Bump `RULES_VERSION` in both packages.
 4. Add positive test cases (attack vectors that must be blocked) and negative test cases (benign developer code that must be allowed).
 5. Verify zero false positives against real technical text (SQL, React, Docker, shell scripts).
@@ -262,10 +262,10 @@ Each rule layer has a version constant. A change to any file of a layer must com
 
 | Layer | Constant | Files that need a bump | Python twin (same value) |
 | --- | --- | --- | --- |
-| Detection rules | `RULES_VERSION` | `lib/rules.js`, `lib/mcp-secrets.js` | `packages/zn-gate-py/src/zn_gate/rules.py` |
+| Detection rules | `RULES_VERSION` | `lib/rules.js`, `lib/mcp-secrets.js` | `packages/zn-gate-py/src/zn_gate/rules.py`, `_rules_credentials.py` |
 | Scrubber types | `SCRUB_RULES_VERSION` | `lib/scrub/patterns.js`, `lib/scrub/exact.js` | none |
 | `zn audit` | `AUDIT_RULES_VERSION` | `lib/audit/rules.js`, `lib/audit/patterns.js`, `lib/loader-env.js` | none |
-| Hook policy | `POLICY_RULES_VERSION` | `lib/hooks/policy.js`, `lib/win-path.js`, `lib/hooks/curl-files.js`, `lib/broker/files.js`, `lib/broker/markers.js`, `lib/broker/dotenv.js`, `lib/shell-quote.js`, `lib/destructive.js`, `lib/shell-vars.js`, `lib/loader-env.js` | none |
+| Hook policy | `POLICY_RULES_VERSION` | `lib/hooks/policy.js`, `lib/hooks/policy-paths.js`, `lib/hooks/policy-shell.js`, `lib/hooks/policy-commands.js`, `lib/win-path.js`, `lib/hooks/curl-files.js`, `lib/broker/files.js`, `lib/broker/markers.js`, `lib/broker/dotenv.js`, `lib/shell-quote.js`, `lib/destructive.js`, `lib/shell-vars.js`, `lib/loader-env.js` | none |
 | Destructive commands | `COMMAND_RULES_VERSION` | `lib/destructive.js`, `lib/win-path.js` | `packages/zn-gate-py/src/zn_gate/destructive.py` |
 
 `lib/destructive.js` and `lib/win-path.js` are in two rows, so a change to either bumps both `POLICY_RULES_VERSION` and `COMMAND_RULES_VERSION`; `packages/zn-gate-py/src/zn_gate/win_path.py` has no version constant of its own: a change to it bumps the Python versions of the files that import it (`RULES_VERSION` for `rules.py` and `COMMAND_RULES_VERSION` for `destructive.py`), kept equal to the Node values; `lib/loader-env.js` is in two rows too, so a change there bumps both `AUDIT_RULES_VERSION` and `POLICY_RULES_VERSION`.
@@ -277,12 +277,13 @@ Each rule layer has a version constant. A change to any file of a layer must com
 3. From the repository root, run `node packages/zn-gate/scripts/update-rules-snapshot.js`. It writes one entry per layer and version under `packages/zn-gate/test/fixtures/rules_snapshot/<layer>/<version>.json` (one rule id and one file hash per line; old files are kept, so a version bump only adds a new file) and refuses to record a change whose version did not increase. A layer you add to the helper needs `--new-layer <name>` on its first run, which is accepted only while no commit (`HEAD`, and `origin/next` when present) holds fixtures for that layer; an existing layer whose fixtures are missing is always an error.
 4. From `packages/zn-gate`, run `npm run check:rules`. It runs only the snapshot test, in well under a second, so a missing bump or a stale snapshot shows up before the full test matrix. Run `npm test` before you push.
 5. Commit the new snapshot entries with the change. Because every version has its own file, two pull requests that bump different versions do not conflict in the snapshot; after you merge `next` into your branch, rerun step 3 if the check asks for it.
+6. When another pull request merged first with the version you chose, run `node .github/scripts/renumber-rule-versions.mjs origin/next` to see the next free version of every layer you changed, and add `--write` to apply it. It updates the Node and Python constants together and removes the snapshot entry you had added under the old version; then repeat steps 3 to 5. Add `--also <ref>` for another open branch that will merge before yours.
 
 The Python `rules.py` and `mcp_secrets.py` are not in the snapshot. The parity test (`test/rules_parity.test.js`) keeps `rules.py` equal to `rules.js`; `mcp_secrets.py` is kept equal to `lib/mcp-secrets.js` by the shared samples in `test/fixtures/mcp_config_secret_samples.json`, which both test suites run.
 
 `npm test` runs `test/rules_snapshot.test.js`. It fails on a changed file with the same or an older version, on a version that moved without a file change, and on rule ids that were added or removed.
 
-On pull requests, CI also runs `node .github/scripts/check-rule-versions.mjs origin/<base>`. It compares every version constant with the one at the merge base and fails when a version is lower, when a layer's files changed with the same version, or when the Node and Python packages disagree on `RULES_VERSION` or `COMMAND_RULES_VERSION`.
+On pull requests, CI also runs `node .github/scripts/check-rule-versions.mjs origin/<base>`. It compares every version constant with the one at the merge base and fails when a version is lower, when a layer's files changed with the same version, when a layer's files changed and `<base>` has since reached the same or a newer version, or when the Node and Python packages disagree on `RULES_VERSION` or `COMMAND_RULES_VERSION`.
 
 `--force` writes the snapshot anyway and prints a loud warning. Reviewers must justify, in the pull request, any hash change made without a version increase; do not approve one without that justification.
 

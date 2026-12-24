@@ -519,7 +519,7 @@ test('egress refuses a WebFetch URL with a part over the scan cap, with the data
   const r = await pre('WebFetch', { url: `https://example.com/?q=${BIG_PAD}&email=${EMAIL}`, prompt: 'x' }, { home });
   assert.equal(r.decision, 'deny');
   assert.match(r.reason, /too large for zn to check/);
-  assert.doesNotMatch(r.reason, new RegExp(EMAIL.replace(/[.]/g, '\.')));
+  assert.doesNotMatch(r.reason, new RegExp(EMAIL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   const ask = await pre('WebFetch', { url: `https://example.com/?q=${BIG_PAD}`, prompt: 'x' });
   assert.equal(ask.decision, 'ask');
   assert.match(ask.reason, /too large for zn to check/);

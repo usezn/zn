@@ -315,10 +315,25 @@ test('snapshot: a log changed after the chain check does not change the pack (sa
 
 test('snapshot: the temporary copy is removed and a missing log still gives an empty pack', (t) => {
   const s = setup(t, SPECS);
-  const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('zn-pack-')).length;
-  evidence.writeEvidencePack(s.out, { generator: 'test' }, s.log);
-  evidence.writeEvidencePack(path.join(s.dir, 'empty'), { generator: 'test' }, path.join(s.dir, 'missing.jsonl'));
-  assert.equal(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('zn-pack-')).length, before);
+  // A temporary folder of its own: other test files make folders in the shared one at the same time.
+  const sysTmp = path.join(s.dir, 'system-tmp');
+  fs.mkdirSync(sysTmp);
+  const saved = {};
+  for (const k of ['TMPDIR', 'TMP', 'TEMP']) { saved[k] = process.env[k]; process.env[k] = sysTmp; }
+  let copies = null;
+  afterChainCheck = () => { copies = fs.readdirSync(path.join(s.home, 'tmp')); };
+  try {
+    assert.equal(os.tmpdir(), sysTmp);
+    evidence.writeEvidencePack(s.out, { generator: 'test' }, s.log);
+    evidence.writeEvidencePack(path.join(s.dir, 'empty'), { generator: 'test' }, path.join(s.dir, 'missing.jsonl'));
+  } finally {
+    afterChainCheck = null;
+    for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+  assert.equal(copies && copies.length, 1, 'the private copy is in the state folder while the pack is written');
+  assert.match(copies[0], /^pack-/);
+  assert.deepEqual(fs.readdirSync(path.join(s.home, 'tmp')), [], 'the private copy is removed');
+  assert.deepEqual(fs.readdirSync(sysTmp), [], 'nothing is left in the system temporary folder');
   assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'empty', 'chain.json'))).records, 0);
 });
 
@@ -398,4 +413,27 @@ test('refused: --out that is a link, even to an empty folder; nothing is written
   assert.equal(res.status, 2);
   assert.match(res.stderr, /is a link; give the real folder\./);
   assert.deepEqual(fs.readdirSync(real), []);
+});
+
+test('without include-preview, a line that is not a JSON object is left out of the pack', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-pack-cut-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'evidence.jsonl');
+  const lines = buildLedger(log, [rec('2026-03-01T10:00:00.000Z'), rec('2026-03-02T10:00:00.000Z')]);
+  fs.writeFileSync(log, lines[0] + '\n"preview text in a string"\n["preview text in a list"]\n' + lines[1].slice(0, -20));
+  const run = (args) => spawnSync(process.execPath, [CLI, 'evidence', 'pack', ...args], { encoding: 'utf8', env: { ...process.env, ZN_HOME: dir, ZN_STATS: 'off' } });
+
+  const out = path.join(dir, 'pack');
+  const made = run(['--out', out]);
+  assert.equal(made.status, 1, made.stderr);
+  const records = fs.readFileSync(path.join(out, 'records.jsonl'), 'utf8');
+  assert.equal(records.split('\n').filter(Boolean).length, 1);
+  assert.ok(!records.includes('preview text'), records);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'chain.json'), 'utf8')).range_records, 1);
+  assert.equal(run(['--check', out]).status, 0);
+
+  // With the preview the lines stay as they are.
+  const full = path.join(dir, 'pack-full');
+  run(['--out', full, '--include-preview']);
+  assert.equal(fs.readFileSync(path.join(full, 'records.jsonl'), 'utf8').split('\n').filter(Boolean).length, 4);
 });
