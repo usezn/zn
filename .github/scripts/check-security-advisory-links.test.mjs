@@ -142,3 +142,55 @@ test('an href value that cannot be read is a problem, not a silent pass', () => 
   assert.match(r.problems[0].reason, /href value cannot be read/);
   assert.match(r.problems[1].reason, /href value cannot be read/);
 });
+
+test('a multi-line anchor with a wrong link is reported on the line where the tag starts', () => {
+  const r = run('<a\n  href="docs/advisories/SEC-9.md">x</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.deepEqual(r.problems.map((p) => [p.line, p.target]), [[1, 'docs/advisories/SEC-9.md']]);
+});
+
+test('a multi-line anchor with the right link passes', () => {
+  const r = run('<a\n  href="docs/advisories/SEC-1.md#fix">x</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.equal(r.links, 1);
+  assert.deepEqual(r.problems, []);
+});
+
+test('a data-href attribute is not an href: a wrong data-href next to a right href passes', () => {
+  const r = run('<a data-href="docs/advisories/SEC-9.md" href="docs/advisories/SEC-1.md">x</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.equal(r.links, 1);
+  assert.deepEqual(r.problems, []);
+});
+
+test('href= text inside another attribute value is not an href', () => {
+  const r = run('<a title="href=\'docs/advisories/SEC-9.md\'">x</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.equal(r.links, 0);
+  assert.deepEqual(r.problems, []);
+});
+
+test('only the first href attribute of a tag counts, as in HTML', () => {
+  const r = run('<a href=docs/advisories/SEC-1.md href="docs/advisories/SEC-9.md">x</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.equal(r.links, 1);
+  assert.deepEqual(r.problems, []);
+});
+
+test('a > inside a quoted attribute value does not end the tag', () => {
+  const r = run('<a title="a > b" href="docs/advisories/SEC-9.md">x</a>\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.deepEqual(r.problems.map((p) => [p.line, p.target]), [[1, 'docs/advisories/SEC-9.md']]);
+});
+
+test('an anchor tag that never reaches its closing > is a reported problem', () => {
+  const r = run('<a href="docs/advisories/SEC-1.md"\n', { 'docs/advisories/SEC-1.md': ADVISORY });
+  assert.equal(r.problems.length, 1);
+  assert.equal(r.problems[0].line, 1);
+  assert.match(r.problems[0].reason, /closing >/);
+});
+
+test('a very long unclosed tag is reported quickly', () => {
+  const t0 = Date.now();
+  const r1 = run('<a title="' + 'a '.repeat(200000));
+  const r2 = run('<a href=' + 'x'.repeat(200000));
+  assert.ok(Date.now() - t0 < 3000, 'took ' + (Date.now() - t0) + ' ms');
+  assert.equal(r1.problems.length, 1);
+  assert.match(r1.problems[0].reason, /closing >/);
+  assert.equal(r2.problems.length, 1);
+  assert.match(r2.problems[0].reason, /closing >/);
+});
