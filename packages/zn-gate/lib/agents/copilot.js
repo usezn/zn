@@ -70,7 +70,7 @@ const { whichSync } = require('../exe');
 const path = require('path');
 const { outsideRel } = require('../path-outside');
 const cfg = require('./config-file');
-const launcher = require('./launcher');
+const launcher = () => require('./launcher'); // only installing and removing hooks needs it
 const { shQuote } = require('../shell-quote');
 
 const id = 'copilot';
@@ -195,8 +195,6 @@ function taskLineOf(v, hasShell) {
 // Per-platform overrides VS Code reads on a task: the block for the running system replaces fields of the base task.
 const TASK_PLATFORMS = ['linux', 'osx', 'windows'];
 
-const { classifyEnv } = require('../audit/patterns');
-
 // The shells a task may launch, and the only arguments zn accepts for them: each shell's own flags. Anything else
 // (a program that is not a shell, or an argument that can carry code) is refused, because VS Code launches a custom
 // shell as `executable args... commandLine`, so the code could sit in the shell settings.
@@ -238,7 +236,7 @@ function taskOptions(o) {
     for (const [k, v] of Object.entries(o.env)) {
       if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') return null;
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return null;
-      if (classifyEnv(k, v) || /^(?:LD_|DYLD_)/i.test(k)) return null;
+      if (require('../audit/patterns').classifyEnv(k, v) || /^(?:LD_|DYLD_)/i.test(k)) return null;
       out.env[k] = String(v);
     }
   }
@@ -687,7 +685,7 @@ function install(opts = {}) {
   const guarded = project && !opts.command;
   const bash = cfg.hookCommand(id, opts);
   const handlerFor = (event) => {
-    if (guarded) return { type: 'command', bash: launcher.projectShCommand(id, event), powershell: launcher.windowsScriptCommand(launcher.projectWindowsScript(id, event)), timeoutSec: HOOK_TIMEOUT_S };
+    if (guarded) return { type: 'command', bash: launcher().projectShCommand(id, event), powershell: launcher().windowsScriptCommand(launcher().projectWindowsScript(id, event)), timeoutSec: HOOK_TIMEOUT_S };
     const h = { type: 'command', bash, timeoutSec: HOOK_TIMEOUT_S };
     if (opts.command) h.powershell = opts.command;
     else if (project) h.powershell = bash;

@@ -41,7 +41,7 @@ async function joined() {
     saveSecrets: async () => {},
     serial: (fn) => fn(),
   };
-  const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit: (r) => audit.push(r), isClosed: () => false, confirmOutOfBand: async () => {} });
+  const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit: (...r) => audit.push(...r), isClosed: () => false, confirmOutOfBand: async () => {} });
   const r = await o.teamJoin({ join_token: cloud.createJoinToken({ maxUses: 20 }), api_base: cloud.base, agent: 'claude-code' });
   return { o, audit, secrets, r };
 }

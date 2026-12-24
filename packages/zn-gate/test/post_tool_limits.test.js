@@ -217,3 +217,329 @@ test('the real engine: 5,000 different keys and one more at the end: the last ke
   assert.ok(!JSON.stringify(r.output).includes(LAST_KEY));
   assert.match(r.output.hookSpecificOutput.updatedToolOutput.stdout, NOTICE);
 });
+
+// Text that takes longer to scan than plain text counts as more characters, so the scan ends in time whatever the text is.
+const MIB = 1024 * 1024;
+const fillTo = (unit, size) => unit.repeat(Math.floor(size / unit.length));
+const WRITTEN = JSON.stringify({ at: 'worker', msg: '\u001b[32mok\u001b[0m request done\nnext\tpart' }) + '\n';
+const REAL = '\u001b[32m' + JSON.stringify({ at: 'worker', msg: 'request done\nnext\tpart' }) + '\u001b[0m\n';
+const MADE_UP = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'; // fictitious
+const END = JSON.stringify({ msg: 'x\n' + MADE_UP }) + '\n';
+const realEngine = () => require('../lib/scrub/engine');
+const withEngine = (text, engine = realEngine()) => handle('claude-code', AGENTS['claude-code'].event(text), { engine });
+const seenOf = (r) => AGENTS['claude-code'].seen(r.output);
+
+function isMasked(r) {
+  assert.equal(r.decision.stats.withheld, undefined);
+  assert.ok(!r.decision.abandoned);
+  assert.ok(!JSON.stringify(r.output).includes(MADE_UP));
+  assert.match(seenOf(r), /__ZN_GITHUB_TOKEN_1__/);
+  assert.doesNotMatch(seenOf(r), NOTICE);
+}
+
+function isWithheld(r, length) {
+  assert.equal(r.decision.decision, 'allow');
+  assert.ok(!r.decision.abandoned);
+  assert.equal(r.decision.stats.withheld, length);
+  assert.ok(!JSON.stringify(r.output).includes(MADE_UP));
+  assert.match(seenOf(r), NOTICE);
+  assert.ok(r.decision.message.includes(runner.POST_CAP_NOTE));
+}
+
+// [name, the text that is repeated, how many terminal escapes start in it]. Each start counts as 12 characters more.
+const LOG_LINE = '\u001b[2m10:04:07\u001b[0m \u001b[32mINFO\u001b[0m worker finished \u001b[1msrc/cache.js:12\u001b[0m in 48 ms with status 200, 3 of 7\n';
+for (const [name, unit, starts] of [
+  ['colored log lines', LOG_LINE, 6],
+  ['color codes alone', '\u001b[32m', 1],
+  ['a color code and a letter', '\u001b[32ma', 1],
+  ['a window title that never ends', '\u001b]0;' + 'x'.repeat(60), 1],
+  ['the start of a color code', '\u001b[', 1],
+  ['an escape character and a letter', '\u001ba', 1],
+  ['one-character color code starts', '\u009b', 1],
+  ['escape characters alone', '\u001b', 1],
+  ['plain text', 'request finished in 12 ms with status 200\n', 0],
+]) {
+  test('8 MiB of ' + name + ', also with JSON escapes, ends in time: the most that fits is checked, more is withheld', async () => {
+    const timed = async (text) => {
+      const t = Date.now();
+      const r = await withEngine(text);
+      const ms = Date.now() - t;
+      assert.ok(ms < budget(4000), 'answered in ' + ms + ' ms');
+      return r;
+    };
+    const tail = ' ' + MADE_UP + '\n';
+    const units = (8 * MIB) / (unit.length + 12 * starts);
+    const whole = fillTo(unit, 8 * MIB - 20000) + tail;
+    const json = 'a\\nb ' + whole;
+    isMasked(await timed(unit.repeat(Math.floor(units * 0.98)) + tail));
+    if (starts === 0) {
+      isMasked(await timed(whole));
+      isMasked(await timed(json));
+    } else {
+      isWithheld(await timed(whole), whole.length);
+      isWithheld(await timed(json), json.length);
+      isMasked(await timed('a\\nb ' + unit.repeat(Math.floor(units * 0.98 / 4)) + tail));
+    }
+  });
+}
+
+test('4 MiB of a colored build log is checked to the end and its key masked', async () => {
+  isMasked(await withEngine(fillTo(LOG_LINE, 4 * MIB) + 'token \u001b[33m' + MADE_UP + '\u001b[0m\n'));
+});
+
+for (const [kind, line] of [['written', WRITTEN], ['real', REAL]]) {
+  test('text with ' + kind + ' color codes and JSON escapes: over 2 MiB it is withheld with the notice', async () => {
+    const text = fillTo(line, 2 * MIB) + line + END;
+    assert.ok(text.length > 2 * MIB && text.length < 2.01 * MIB);
+    isWithheld(await withEngine(text), text.length);
+  });
+
+  test('text with ' + kind + ' color codes and JSON escapes: 1 MiB is checked and the key at its end is masked', async () => {
+    isMasked(await withEngine(fillTo(line, MIB) + END));
+  });
+}
+
+for (const [name, size, line] of [
+  ['plain text', 7, 'request finished in 12 ms with status 200\n'],
+  ['text with a color code about every 25 characters', 5, '\u001b[32mok\u001b[0m request finished with status 200\n'],
+  ['text with color codes that are written out', 5, '\\u001b[32mok\\u001b[0m request finished with status 200\n'],
+  ['JSON escapes without color codes', 7, JSON.stringify({ msg: 'request done\nnext\tpart' }) + '\n'],
+]) {
+  test(size + ' MiB of ' + name + ' is checked to the end', async () => {
+    isMasked(await withEngine(fillTo(line, size * MIB) + 'token ' + MADE_UP + '\n'));
+  });
+}
+
+test('a colored log with invisible characters (some emoji have one) counts one and a half times', async () => {
+  const line = LOG_LINE.replace('INFO', '\u2714\ufe0f ok');
+  isMasked(await withEngine(fillTo(line, 2.5 * MIB) + ' ' + MADE_UP));
+  const text = fillTo(line, 4 * MIB) + ' ' + MADE_UP; // without them 4 MiB fit
+  isWithheld(await withEngine(text), text.length);
+});
+
+test('a color code with a very long list of numbers counts twice', async () => {
+  for (const start of ['\u001b[', '\u009b', '\\u001b[']) {
+    const text = fillTo(start + '1'.repeat(200) + '\n', 5 * MIB) + MADE_UP;
+    isWithheld(await withEngine(text), text.length);
+  }
+  // The longest color code a program writes (text and background in full color) does not.
+  isMasked(await withEngine(fillTo('\u001b[38;2;255;255;255;48;2;255;255;255m' + 'x'.repeat(80) + '\n', 5 * MIB) + ' ' + MADE_UP));
+});
+
+test('a long list of values to mask is not scanned whole when it does not fit: samples of it tell', async () => {
+  const sizes = [];
+  const engine = { ...realEngine(), scanAsync: (text, ctx) => { sizes.push(text.length); return realEngine().scanAsync(text, ctx); } };
+  const cards = '4111 1111 1111 1111 '; // a test number of the card networks
+  for (const [text, fits] of [
+    ['\u001b[1m' + fillTo(cards, 3 * MIB) + MADE_UP, false],
+    [fillTo(cards, 6 * MIB) + MADE_UP, false],
+    ['\u001b[1m' + 'x'.repeat(MIB) + ' ' + fillTo('dev@example.com ', 3 * MIB) + MADE_UP, false], // not at its start
+    ['\u001b[1m' + fillTo(cards, MIB) + ' ' + MADE_UP, true],
+  ]) {
+    sizes.length = 0;
+    const r = await withEngine(text, engine);
+    if (fits) isMasked(r); else isWithheld(r, text.length);
+    assert.ok(fits ? Math.max(...sizes) === text.length : Math.max(...sizes) <= PIECES);
+  }
+});
+
+const SAMPLE = 32 * 1024; // the start of the text; the 32 pieces have a line break between them
+const PIECES = SAMPLE + 31;
+
+// The output of an MCP tool: a list of texts.
+const mcp = (list, extra) => handle('claude-code', { session_id: 's', cwd: '/', hook_event_name: 'PostToolUse', tool_name: 'mcp__docs__read', tool_input: {}, tool_response: list }, { engine: realEngine(), ...extra });
+
+// Sources for the places of the samples: always the first one, the middle, the last one, and a fixed list. With undefined
+// the hook uses its own.
+function sources() {
+  let seed = 7;
+  return [() => 0, () => 0.5, () => 1 - 2 ** -53, () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; }, undefined];
+}
+
+/** The real engine, with a list of the texts it scans and of those the vault is asked about. */
+function watchedEngine() {
+  const engine = realEngine();
+  const scanned = [];
+  const asked = [];
+  return {
+    ...engine,
+    scanned,
+    asked,
+    scanAsync: (text, ctx) => { scanned.push(text); return engine.scanAsync(text, ctx); },
+    warm: (ctx, texts) => { asked.push(...texts); return engine.warm(ctx, texts); },
+  };
+}
+
+test('card numbers everywhere except at places known in advance: samples at random places tell', async () => {
+  const length = 8 * MIB - 1024;
+  // No value in the first 32 KiB, nor in 32 pieces of 1 KiB at equal distances up to the end.
+  let text = '\u001b[1m' + 'x'.repeat(33 * 1024) + ' ' + MADE_UP + ' ';
+  for (let i = 1; i < 32; i += 1) {
+    const at = Math.floor(i * (length - 1024) / 31) - 32;
+    text = (text + fillTo('4111 1111 1111 1111 ', at - text.length)).padEnd(at) + 'x'.repeat(Math.min(1088, length - at));
+  }
+  assert.equal(text.length, length);
+  for (const postRandom of sources()) {
+    const engine = watchedEngine();
+    isWithheld(await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom }), length);
+    assert.ok(Math.max(...engine.scanned.map((t) => t.length)) <= PIECES, 'at most the samples were scanned');
+    assert.ok(engine.scanned.every((t) => engine.asked.includes(t)), 'the vault was asked about the same samples');
+  }
+});
+
+test('each piece of a sample comes from its own stretch of the text, up to its end', async () => {
+  const text = Array.from({ length: MIB / 8 }, (_, i) => 'n' + String(i).padStart(6, '0') + ' ').join(''); // every piece is unique
+  const stretch = text.length / 32;
+  for (const [n, postRandom] of sources().entries()) {
+    const engine = watchedEngine();
+    await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom });
+    const start = engine.scanned.find((t) => t.length === SAMPLE);
+    assert.equal(start, text.slice(0, SAMPLE));
+    const pieces = engine.scanned.find((t) => t.length === PIECES).split('\n');
+    assert.deepEqual(pieces.map((p) => p.length), new Array(32).fill(1024));
+    const places = pieces.map((p, i) => text.indexOf(p) - i * stretch);
+    assert.ok(places.every((at) => at >= 0 && at <= stretch - 1024), places.join(' '));
+    if (n === 0) assert.ok(places.every((at) => at === 0));
+    if (n === 2) assert.ok(places.every((at) => at >= stretch - 1025), places.join(' '));
+    if (n > 2) assert.ok(new Set(places).size > 16, 'not all at the same place');
+  }
+});
+
+test('e-mail addresses everywhere: samples at random places tell, and the vault is asked about the same samples', async () => {
+  const text = '\u001b[1m' + fillTo('dev@example.com ', 5 * MIB) + MADE_UP;
+  for (const postRandom of sources()) {
+    const engine = watchedEngine();
+    isWithheld(await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom }), text.length);
+    const samples = engine.scanned.filter((t) => t.length >= SAMPLE);
+    assert.ok(samples.length > 0 && samples.every((t) => t.length <= PIECES && engine.asked.includes(t)));
+  }
+});
+
+// Long numbers that are not values, after one color code. Checking them takes as long as checking values.
+const NUMBERS = {
+  'groups of 4 digits glued to a long word': '4111 1111 1111 1111 ',
+  '15 digits': '411111111111111 ',
+  '16 digits with a wrong check digit': '4111 1111 1111 1112 ',
+  '16 digits glued to a letter': 'a4111111111111111 ',
+  '16 digits with a comma between them': '4111111111111112,',
+  '13 digits in each line': '1766400001123\n',
+  '10 digits in each line': '1766400001\n',
+  '8 digits in each line': '20261222\n',
+};
+for (const [name, unit] of Object.entries(NUMBERS)) {
+  test('long numbers that are not values count too: ' + name, async () => {
+    const end = '\n' + MADE_UP;
+    const run = (size) => (name.includes('long word') ? 'x'.repeat(size * 0.03) + fillTo(unit, size * 0.97) : fillTo(unit, size));
+    for (const [text, fits] of [
+      ['\u001b[1m' + run(8 * MIB - 1024) + end, false],
+      ['\u001b[1m' + run(4 * MIB) + end, false],
+      ['a\\nb \u001b[1m' + run(1.5 * MIB) + end, false], // with a JSON escape
+      ['\u001b[1m' + run(1.25 * MIB) + end, true],
+    ]) {
+      for (const postRandom of fits ? [undefined] : sources()) {
+        const r = await handle('claude-code', AGENTS['claude-code'].event(text), { engine: realEngine(), postRandom });
+        if (fits) isMasked(r); else isWithheld(r, text.length);
+      }
+    }
+  });
+}
+
+test('the times, ports, sizes and hashes of a normal colored log count as any other text', async () => {
+  const hash = (i) => require('node:crypto').createHash('sha1').update('made up ' + i).digest('hex');
+  let block = '';
+  for (let i = 0; i < 200; i += 1) {
+    block += '\u001b[2m2026-12-22T10:04:' + String(i % 60).padStart(2, '0') + '.' + (100 + i) + 'Z\u001b[0m \u001b[32mINFO\u001b[0m 192.0.2.' + i + ':' + (40000 + i * 37) +
+      ' -> 198.51.100.7:8443 pid=' + (2000 + i * 31) + ' size=' + i * 90211 + ' at=' + (1766400000 + i) + ' commit \u001b[33m' + hash(i) + '\u001b[0m took ' + i * 17 + ' ms\n';
+  }
+  const starts = block.split('\u001b').length - 1;
+  // As many blocks as fit when a block counts its characters and 12 more for each start of a color code.
+  const n = Math.floor((8 * MIB - 1000) / (block.length + 12 * starts));
+  isMasked(await withEngine(block.repeat(n) + MADE_UP));
+  const more = block.repeat(n + 1) + MADE_UP;
+  isWithheld(await withEngine(more), more.length);
+});
+
+test('4.5 MiB of a normal colored log with a few values is checked in full, wherever the samples are taken', async () => {
+  const text = (fillTo(LOG_LINE, 64 * 1024 - 100) + 'token ' + MADE_UP + '\n').repeat(72);
+  assert.ok(text.length > 4.48 * MIB);
+  for (const postRandom of sources()) {
+    const engine = watchedEngine();
+    isMasked(await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom }));
+    assert.equal(Math.max(...engine.scanned.map((t) => t.length)), text.length);
+  }
+});
+
+test('many short strings: each one counts, so the ones past the limit are withheld', async () => {
+  // Under a limit of 1 MiB: a string of 8 letters counts 88, and one of 9 characters with a color code 261.
+  const last = 'x'.repeat(200) + ' ' + MADE_UP;
+  for (const [short, fit] of [['abcdefgh', 11915], ['\u001b[32mabcd', 4017]]) {
+    const r = await mcp([...new Array(12000).fill(short), last], { postScanCap: MIB });
+    const out = r.output.hookSpecificOutput.updatedToolOutput;
+    assert.equal(out.length, 12001);
+    assert.equal(out[fit - 1], short);
+    assert.match(out[fit], NOTICE);
+    assert.match(out[12000], NOTICE);
+    assert.ok(!JSON.stringify(out).includes(MADE_UP));
+    assert.equal(r.decision.stats.withheld, (12000 - fit) * short.length + last.length);
+    assert.ok(r.decision.message.includes(runner.POST_CAP_NOTE));
+  }
+  // A listing of 20,000 short colored lines is checked whole.
+  const r = await mcp([...new Array(20000).fill('\u001b[32mabcd'), 'token ' + MADE_UP]);
+  assert.match(r.output.hookSpecificOutput.updatedToolOutput[20000], /^token __ZN_GITHUB_TOKEN_1__$/);
+});
+
+test('many texts of a middle size: the values found in each one count for the next', async () => {
+  const cards = '\u001b[1m' + '4111 1111 1111 1111 '.repeat(3000); // 60,000 characters, each number counts as 80 more
+  const out = (await mcp([...new Array(60).fill(cards), 'token ' + MADE_UP])).output.hookSpecificOutput.updatedToolOutput;
+  assert.match(out[26], /__ZN_CARD_1__/);
+  assert.doesNotMatch(out[26], NOTICE);
+  assert.match(out[29], NOTICE);
+  assert.ok(!JSON.stringify(out).includes(' 1111 1111'));
+});
+
+test('an MCP output with more than 100,000 values is withheld whole, at once', async () => {
+  const deep = Array.from({ length: 35000 }, () => ({ a: 1, b: 'x' })); // 105,000 values
+  for (const list of [new Array(100000).fill('a'), new Array(3000000).fill(1), deep, [{ rows: deep }]]) {
+    const t = Date.now();
+    const r = await mcp([...list, MADE_UP]);
+    const ms = Date.now() - t;
+    assert.ok(ms < budget(1000), 'answered in ' + ms + ' ms');
+    assert.match(JSON.stringify(r.output.hookSpecificOutput.updatedToolOutput), NOTICE);
+    assert.ok(JSON.stringify(r.output).length < 1000);
+    assert.ok(r.decision.message.includes(runner.POST_CAP_NOTE));
+  }
+  const r = await mcp([...new Array(99000).fill(1), 'token ' + MADE_UP]);
+  assert.match(r.output.hookSpecificOutput.updatedToolOutput[99000], /^token __ZN_GITHUB_TOKEN_1__$/);
+});
+
+test('the strings of one output share the limit, each at its own cost', async () => {
+  const both = '\u001b[32m' + 'a\\nb ' + 'x'.repeat(89); // 99 characters, counts (99 + 240 + 12) * 4 = 1,404
+  const plain = 'y'.repeat(99); // counts 179
+  const ev = AGENTS['claude-code'].event('S');
+  const run = async (stdout, stderr, cap) => {
+    ev.tool_response = { stdout, stderr: stderr + LAST_KEY };
+    return JSON.stringify((await handle('claude-code', ev, { postScanCap: cap })).output);
+  };
+  assert.equal(both.length, 99);
+  // 1,404 of 1,550 are used, so the second string (120 characters with the key, counts 200) does not fit; next to a plain
+  // one it does.
+  assert.match(await run(both, plain + ' ', 1550), NOTICE);
+  assert.doesNotMatch(await run(plain, plain + ' ', 1550), NOTICE);
+  assert.doesNotMatch(await run(both, plain + ' ', 1604), NOTICE);
+  assert.match(await run(both, plain + ' ', 1603), NOTICE);
+});
+
+test('the hook knows a terminal escape and a JSON escape by the same patterns as the rules', () => {
+  const read = (f) => require('node:fs').readFileSync(require.resolve(f), 'utf8');
+  const pattern = (text, name) => text.match(new RegExp('const ' + name + ' = /(.*)/g?;'))[1];
+  const hook = read('../lib/hooks/runner');
+  assert.equal(pattern(hook, 'TERMINAL_ESCAPE_RE'), pattern(read('../lib/rules'), 'ANSI_HINT_RE'));
+  assert.equal('(?<!\\\\)' + pattern(hook, 'JSON_TEXT_ESCAPE_RE').replace('\\\\(', '\\\\+('), pattern(read('../lib/invisible'), 'JSON_ESCAPE_RE'));
+});
+
+test('a color code and a long run of backslashes: the cost of the text is found in linear time', async () => {
+  const t = Date.now();
+  await handle('claude-code', AGENTS['claude-code'].event('\u001b[m' + '\\'.repeat(MIB) + ' '), {});
+  const ms = Date.now() - t;
+  assert.ok(ms < budget(4000), 'answered in ' + ms + ' ms');
+});

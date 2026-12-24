@@ -51,7 +51,7 @@ export const SPECS = [
     lang: 'py',
     constName: 'RULES_VERSION',
     versionFile: PY + 'rules.py',
-    files: [PY + 'rules.py'],
+    files: [PY + 'rules.py', PY + '_rules_credentials.py'],
   },
   {
     id: 'py:COMMAND_RULES_VERSION',

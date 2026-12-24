@@ -1905,7 +1905,15 @@ async fn process_mcp_message_inner(
     // tenants) or, for the local stdio proxy, to the configured one. The
     // agent id comes from the message and is not trusted for isolation.
     let memory_namespace = resolve_namespace(namespace, state.config.security.namespace.as_deref());
-    let scrubbed_line = Scrubber::scrub(line);
+    // Fail closed: a line the scrubber cannot process is withheld, never forwarded unscrubbed.
+    let Some(scrubbed_line) = Scrubber::scrub_checked(line) else {
+        tracing::error!("a message could not be checked and was withheld");
+        return Ok(Some(jsonrpc_error_response(
+            None,
+            -32603,
+            "Message withheld: it could not be checked safely",
+        )));
+    };
 
     // Shodan Canary: Detect potential reconnaissance scans
     if shield::canary::is_shodan_probe(&scrubbed_line) {

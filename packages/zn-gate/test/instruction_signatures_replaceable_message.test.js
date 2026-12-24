@@ -32,7 +32,7 @@ function signedFile(t) {
   return { proj, file, settings };
 }
 
-test('findCosign records a cosign on a trusted PATH folder that this account can change', { skip: !posix }, (t) => {
+test('findCosign records a cosign on a trusted PATH folder that this account can change', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const bin = tempDir(t, 'zn-replaceable-bin-');
   cosignProgram(bin);
   const skipped = [];
@@ -41,7 +41,7 @@ test('findCosign records a cosign on a trusted PATH folder that this account can
   assert.deepEqual(skipped, [path.join(bin, 'cosign')]);
 });
 
-test('findCosign records nothing when the cosign is not writable by this account', { skip: !posix }, (t) => {
+test('findCosign records nothing when the cosign is not writable by this account', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const bin = tempDir(t, 'zn-replaceable-safe-');
   const real = cosignProgram(bin);
   const skipped = [];
@@ -50,7 +50,7 @@ test('findCosign records nothing when the cosign is not writable by this account
   assert.deepEqual(skipped, []);
 });
 
-test('a cosign that was skipped as replaceable: the message says so, names the path and the setting', { skip: !posix }, (t) => {
+test('a cosign that was skipped as replaceable: the message says so, names the path and the setting', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const bin = tempDir(t, 'zn-replaceable-brew-');
   cosignProgram(bin);
   const { proj, file, settings } = signedFile(t);
@@ -69,7 +69,7 @@ test('a cosign that was skipped as replaceable: the message says so, names the p
   assert.doesNotMatch(r.warnings[0], /trusted location/);
 });
 
-test('no cosign skipped: the existing "not found in a trusted location" message stays', { skip: !posix }, (t) => {
+test('no cosign skipped: the existing "not found in a trusted location" message stays', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const empty = tempDir(t, 'zn-replaceable-none-');
   const { proj, file, settings } = signedFile(t);
   const r = sig.check([file], settings, [], {

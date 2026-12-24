@@ -9,7 +9,8 @@
  * os and path modules included, so a test that loads policy.js with another path module gets it here too).
  */
 
-module.exports = function policyShell(deps) {
+// In parentheses, so Node.js compiles it with the file and the compile cache keeps it.
+module.exports = (function policyShell(deps) {
   const {
     fs, os, path, outsideRel, dotenv, markers, znCommand, expandHome, slash, PRIVATE_KEY_RE, KEY_SCAN_BYTES,
     DOTENV_SCAN_BYTES, GPG_PROGRAMS, GPG_SECRET_EXPORT_RE, GPG_SECRET_EXPORT_MESSAGE, GPG_AGENT_WORD_RE,
@@ -694,6 +695,8 @@ function hasNetworkSignals(cmd) {
 }
 
 // The program is zn, zn-gate (also with a version: npx -y zn-gate@1.6.0, pnpm dlx zn-gate@latest) or the bin file.
+// Every pattern of zn's own commands needs one of these names: without it the long ones are not tried (nor compiled).
+const ZN_NAME_RE = /zn|cli\.js/i;
 const ZN_ADMIN_RE = /(^|[\s;&|(`$'"\\\/])((?:zn|zn-gate(?:@[^\s"'`;&|]+)?|cli\.js))(\.cmd|\.js|\.ps1)?["']?\s+(?:--\s+)?(secret\s+(set|get|rm|remove|import|adopt|approve|allow|reveal|link)|env\s+(shadow|unshadow)|unlock|lock|uninstall|vault\s+(?:reset|purge)|canary\s+(?:create|remove|status)|connect|disconnect|hooks\s+(install|uninstall)|init(?![^\n;&|#`$()'"<>\\]{0,512}[ \t]--(?:wrap-mcp|dry-run|revert|shadow)(?=[ \t\n]|$))|stats(?:\s+(?:-{1,2}[^\s-]\S*|\d+))*\s+share\s+on|["']?pins["']?\s+["']?approve|audit\b[^\n;&|]{0,512}?[ \t]--approve)\b/i;
 
 // `npm exec` (and `npm x`) keeps the options after the package for itself unless a `--` comes first, so
@@ -702,6 +705,7 @@ const ZN_ADMIN_RE = /(^|[\s;&|(`$'"\\\/])((?:zn|zn-gate(?:@[^\s"'`;&|]+)?|cli\.j
 const NPM_EXEC_RE = /(?:^|[\s(`$'"\/\\])npm(?:-cli\.js|\.cmd|\.ps1)?["']?(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:exec|exe|x)(?=\s)/i;
 const ZN_INIT_RE = /[\s\/\\'"](?:zn-gate|zn|cli\.js)(?:@[^\s"'`;&|]+)?["']?\s+["']?init(?=\s|$|["'])/i;
 function npmExecInit(text) {
+  if (!ZN_NAME_RE.test(text)) return false;
   for (const part of text.split(/[\n;&|]/)) {
     const e = NPM_EXEC_RE.exec(part);
     if (!e) continue;
@@ -999,9 +1003,9 @@ const BRACE_LAUNCHERS = new Set(['eval', 'iex', 'invoke-expression', 'watch', 'e
     PACKAGE_RUNNER_PAIR_HEADS, PACKAGE_RUNNER_FLAGS, PLAIN_NAME_RE, dotenvReadOnlyWord, AGENT_CONFIG_MENTION_RE,
     agentsDirRiskyRe, AGENTS_DIR_ANY_RE, AGENTS_SEG_RE, MID_DOTDOT_RE, AGENTS_PROTECTED, mayRunCurl, mayHaveAtFiles,
     markLinkWords, RESERVED_WORDS, ASSIGNMENT_RE, wrapWithZnRun, scanPowerShell, wrapPowerShell, hasNetworkSignals,
-    ZN_ADMIN_RE, npmExecInit, XARGS_AUDIT_RE, refreshCommand, SHELL_SCAN_CAP, vaultMessage, TOO_LONG_MESSAGE,
+    ZN_NAME_RE, ZN_ADMIN_RE, npmExecInit, XARGS_AUDIT_RE, refreshCommand, SHELL_SCAN_CAP, vaultMessage, TOO_LONG_MESSAGE,
     CHECK_BUDGET_MS, TOO_MANY_MESSAGE, CHECK_BUDGET_DISK, TOO_SLOW_MESSAGE, shellPatchMessage, SHELL_CODE_DEPTH,
     TOO_NESTED_MESSAGE, SHELL_NAMES, programName, FALLBACK_LAUNCHERS, FALLBACK_HEAVY_MAX, launcherCodes,
     BRACE_LAUNCHERS, WIN_SEPARATOR_BEFORE_WILDCARD_RE, WIN_SEPARATOR_READING,
   };
-};
+});

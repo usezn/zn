@@ -15,4 +15,5 @@
 # support, and the ML-DSA-65 backend where it is unavailable). The number is the one the job printed on the
 # GitHub runner for this change.
 # +14 (1055): POSIX-only tests that came with the 1.18.1 fixes (on top of the 1041 above), each with a skip reason: 4 evidence log symlink tests (evidence_symlink), 2 cd-then-read through a link tests (policy_cd_glob_reads, policy_cd_reads_zn_dotenv), 4 named-pipe (mkfifo) tests (rules_file_special 1, znrules_secret_lines 1, and 2 strict-default refusals of a named pipe in place of .znrules or zn.config.json), 1 unreadable-file permission test (claude_code_project_settings), and 3 OpenCode project PATH tests whose fake zn and node are #!/bin/sh scripts (opencode_project_path_inside). 1055 is the sum of both lines; it is an upper bound until the Windows job prints the real count.
-1055
+# 1089: the 1088 that the Windows job printed for the 1.19.0 release branch, plus 1 launcher manifest test (hooks_launcher_manifest) that needs the sh launcher. Against the 1041 of the last green Windows run these are 51 POSIX-only tests more and 3 fewer, each with its reason in its skip: named pipes, symbolic and hard links, the auto-allow of /bin and /usr/bin programs, a fake cosign that is a shell script, and file permissions that Windows does not enforce.
+1089

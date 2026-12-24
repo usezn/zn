@@ -1,2 +1,0 @@
-### Security
-- The Rust gateway rules now read Greek letters that look like Latin ones (for example omicron, alpha and rho) as the Latin letter when matching, as they already did for Cyrillic. A command or path such as `reb` followed by two Greek omicrons, or `/etc/p` plus a Greek alpha plus `sswd`, was not recognized before and is now blocked. Only the copy used for matching changes; ordinary Greek text stays allowed.

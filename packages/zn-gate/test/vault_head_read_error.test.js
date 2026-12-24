@@ -536,7 +536,7 @@ test('daemon: a permission error while verifying the log is tampering, not a rea
   assert.strictEqual((await c1.auditVerify()).tampered, true, 'the mark is kept');
 });
 
-test('checkHead: a named pipe at the log path is a finding (not a transient read error)', { skip: process.platform === 'win32' }, (t) => {
+test('checkHead: a named pipe at the log path is a finding (not a transient read error)', { skip: process.platform === 'win32' && 'named pipes in the file system are POSIX only' }, (t) => {
   const { spawnSync } = require('child_process');
   const dir = tempDir(t, 'znhd-');
   const file = path.join(dir, 'audit.jsonl');

@@ -55,7 +55,7 @@ export function planRenumber({ specs = SPECS, parity = PARITY, head, base, other
 // Replaces the version in the assignment and in a "NAME: <version>" comment; line endings are kept.
 export function rewriteVersion(text, spec, from, to) {
   if (extractVersion(text, spec) !== from) throw new Error(`${spec.versionFile}: ${spec.constName} is not ${from}`);
-  const v = from.replace(/\./g, '\\.');
+  const v = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const out = text.replace(new RegExp(`((?<![A-Za-z0-9_])${spec.constName}(?:\\s*=\\s*['"]|:\\s*))${v}(?![0-9])`, 'g'), (_, lead) => lead + to);
   if (extractVersion(out, spec) !== to) throw new Error(`${spec.versionFile}: ${spec.constName} was not rewritten`);
   return out;

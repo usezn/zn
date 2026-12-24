@@ -50,7 +50,8 @@ const { cliName } = require('../zn-command');
 const { warnNotice, WARN_REASON } = require('../team/effective');
 /* The vault's resolve-policy answer version this engine understands. */
 const RESOLVE_POLICY = 1;
-const { invisibleView } = require('../rules');
+const { invisibleView, blankEscapes, secretAfterEscapes, escapesIn, withoutEscapeViews, spaceJson } = require('../rules');
+const { jsonEscapeEnd } = require('../invisible');
 const { monotonicNow, isFresh } = require('../monotonic');
 // normalize.js is loaded on first use. A text with no candidate (a %XX, '' or "") has no decoded view, which is what
 // normalisedView returns for it, so such a text never loads the module. NORM_CANDIDATE must stay equal to CANDIDATE_RE
@@ -162,6 +163,17 @@ function resolveOverlaps(spans) {
  * secret the direct scan found on its own, one line further down, is the end of the first line only: two keys on
  * adjacent lines are two detections. The span is cut at that line break; the other key is reported by the direct
  * scan, so nothing is left unredacted. `direct` is in order, as scanText returns it. */
+/* A span of the view without escapes that runs on across an escape run after which a secret name or a secret
+ * starts (the colour reset between a key and `password=...`) ends at that escape: the rest is the next secret's,
+ * which its own rules mask with its name. */
+function cutAtEscapeBeforeSecret(s, text) {
+  for (let i = s.start + 1; i < s.end; i++) {
+    const c = text.charCodeAt(i);
+    if ((c === 0x1b || c === 0x9b || c === 0x9d || c === 0x5c) && secretAfterEscapes(text, i)) return { ...s, end: i };
+  }
+  return s;
+}
+
 function cutAtOwnSecret(s, direct, text) {
   if (s.source !== 'pattern' || s.end <= s.start) return s;
   let lo = 0;
@@ -204,6 +216,37 @@ function scan(text, ctx) {
   if (typeof text !== 'string') throw new TypeError('scan(text, ctx): text must be a string');
   if (text.length === 0) return [];
   const c = ctx || {};
+  return withJsonEscapes(scanEscapes(text, c), text, c);
+}
+
+/* A text with terminal escape sequences is scanned as before they were read (escape views off) and with them, and the
+ * spans of both are resolved together: every range the first covers stays covered, the views only add. */
+function scanEscapes(text, c) {
+  if (!escapesIn(text)) return scanOnce(text, c);
+  const base = withoutEscapeViews(() => scanOnce(text, c));
+  return resolveOverlaps(base.concat(scanOnce(text, c)));
+}
+
+/* Text that holds JSON text (a command that prints a JSON file, a reply inside a reply): a value at the start of a
+ * line follows the two characters "\n" there, and the letter of the escape would stick to it. Such a text is read
+ * once more with each escape as white space (same indexes), by the patterns only (the exact values match anywhere in
+ * a text), and what that read finds is added to `spans`. A span of the first read that starts at the letter of an
+ * escape moves to the end of the escape when a secret starts there: the letter is not part of the value, and a
+ * marker in its place would break the JSON text. The rule for email addresses reads the escapes itself (an escape can
+ * be a letter of the address), so it takes no part in this. */
+function withJsonEscapes(spans, text, c) {
+  const spaced = spaceJson(text);
+  if (spaced === text) return spans;
+  const found = scanEscapes(spaced, Object.assign({}, c, { exact: false, vaultRemote: null })).filter((s) => s.type !== 'EMAIL');
+  if (found.length === 0) return spans;
+  const starts = new Set(found.map((s) => s.start));
+  return resolveOverlaps(spans.map((s) => {
+    const at = s.source === 'exact' || s.type === 'EMAIL' ? s.start : jsonEscapeEnd(text, s.start);
+    return at > s.start && at < s.end && starts.has(at) ? { ...s, start: at } : s;
+  }).concat(found));
+}
+
+function scanOnce(text, c) {
   // Invisible characters (zero-width, variation selectors, tag characters) can
   // split a value or a token. The text is scanned as it is and without them;
   // the spans of the second scan are mapped back to the original text, and the
@@ -213,13 +256,40 @@ function scan(text, ctx) {
   const norm = normalisedView(text);
   if (!view && !norm) return direct;
   let all = direct;
-  if (view) {
-    all = all.concat(scanText(view.clean, c).map((s) => cutAtOwnSecret({
-      ...s,
-      start: view.map[s.start],
-      end: s.end > s.start ? view.map[s.end - 1] + 1 : view.map[s.start],
-    }, direct, text)));
+  // The view with escape sequences left in place (view.plain) too: the other one deletes an OSC with its body.
+  for (const v of view ? (view.plain ? [view, view.plain] : [view]) : []) {
+    all = all.concat(scanText(v.clean, c).map((s) => {
+      const span = cutAtOwnSecret({
+        ...s,
+        start: v.map[s.start],
+        end: s.end > s.start ? v.map[s.end - 1] + 1 : v.map[s.start],
+      }, direct, text);
+      // Only for a caller that runs name-based rules on the result (ctx.cutAtEscape, audit.redact): the hook keeps
+      // the whole span, so no part of a key split by an escape is shown there. Only spans of the view without
+      // escapes: a span of view.plain (sequences in place, the view the scan had before) is a mask that existed
+      // before escape sequences were read, and stays whole.
+      return c.cutAtEscape && v === view ? cutAtEscapeBeforeSecret(span, text) : span;
+    }));
   }
+  // The text without escape sequences as a text of its own, when a line break is joined there that a color code
+  // hides above (see escapeFreeText in rules.js).
+  if (view && view.bare) {
+    const bare = view.bare;
+    const own = scanText(bare.clean, c);
+    const joined = scanText(bare.view.clean, c).map((s) => cutAtOwnSecret({
+      ...s,
+      start: bare.view.map[s.start],
+      end: s.end > s.start ? bare.view.map[s.end - 1] + 1 : bare.view.map[s.start],
+    }, own, bare.clean));
+    all = all.concat(own.concat(joined).map((s) => {
+      const span = { ...s, start: bare.map[s.start], end: s.end > s.start ? bare.map[s.end - 1] + 1 : bare.map[s.start] };
+      return c.cutAtEscape ? cutAtEscapeBeforeSecret(span, text) : span;
+    }));
+  }
+  // Terminal escape sequences read as spaces: an escape can be the only thing between two keys or words, and the
+  // text without escapes then glues them. The indexes of this view are the original ones.
+  const blank = blankEscapes(text);
+  if (blank !== text) all = all.concat(scanText(blank, c));
   // Shell-split quotes and percent-encoding: scanned as one decoded view; a
   // span covers the whole original word or encoded value.
   if (norm) {
@@ -485,6 +555,10 @@ function textsToFetch(text) {
   const out = [text];
   const view = invisibleView(text);
   if (view) out.push(view.clean);
+  if (view && view.plain) out.push(view.plain.clean);
+  if (view && view.bare) out.push(view.bare.clean, view.bare.view.clean);
+  const blank = blankEscapes(text);
+  if (blank !== text) out.push(blank);
   const norm = normalisedView(text);
   if (norm && !out.includes(norm.clean)) out.push(norm.clean);
   return out;

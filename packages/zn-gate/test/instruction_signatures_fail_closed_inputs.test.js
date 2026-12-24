@@ -59,18 +59,18 @@ function signed(t, content, keyText = 'test-key-one') {
 
 const notVerified = (r) => r.warnings.some((w) => /CLAUDE\.md is not verified: its signature does not verify/.test(w));
 
-test('control: a file whose signature matches its content and key gives no warning', { skip: !posix }, (t) => {
+test('control: a file whose signature matches its content and key gives no warning', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const s = signed(t, 'Example rules.\n');
   assert.deepEqual(s.run().warnings, []);
 });
 
-test('a signed file cut short after signing is not verified', { skip: !posix }, (t) => {
+test('a signed file cut short after signing is not verified', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const s = signed(t, 'Example rules, line one.\nExample rules, line two.\n');
   fs.writeFileSync(s.file, 'Example rules, line one.\nExample ru');
   assert.ok(notVerified(s.run()), 'truncated content must not verify');
 });
 
-test('a signed file that is emptied is not verified; an emptied unsigned file is a change', { skip: !posix }, (t) => {
+test('a signed file that is emptied is not verified; an emptied unsigned file is a change', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const s = signed(t, 'Example rules.\n');
   fs.writeFileSync(s.file, '');
   assert.ok(notVerified(s.run()), 'an empty file must not verify against a signature of the old content');
@@ -91,13 +91,13 @@ test('a signed file that is emptied is not verified; an emptied unsigned file is
   assert.equal(third.warnings.length, 1);
 });
 
-test('a signature made with another key is not verified', { skip: !posix }, (t) => {
+test('a signature made with another key is not verified', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const s = signed(t, 'Example rules.\n', 'test-key-one');
   fs.writeFileSync(s.key, 'test-key-two\n');
   assert.ok(notVerified(s.run()), 'a different public key must not verify');
 });
 
-test('an older signature put back on newer content is not verified', { skip: !posix }, (t) => {
+test('an older signature put back on newer content is not verified', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const s = signed(t, 'Example rules, version one.\n');
   const oldSig = fs.readFileSync(s.file + '.sig');
   fs.writeFileSync(s.file, 'Example rules, version two.\n');
@@ -108,7 +108,7 @@ test('an older signature put back on newer content is not verified', { skip: !po
   assert.deepEqual(s.run().warnings, []);
 });
 
-test('CRLF line ends are different bytes: a signature over LF does not verify, and the switch is a change', { skip: !posix }, (t) => {
+test('CRLF line ends are different bytes: a signature over LF does not verify, and the switch is a change', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const s = signed(t, 'Example rules.\nSecond line.\n');
   fs.writeFileSync(s.file, 'Example rules.\r\nSecond line.\r\n');
   assert.ok(notVerified(s.run()));
@@ -124,7 +124,7 @@ test('CRLF line ends are different bytes: a signature over LF does not verify, a
   assert.match(second.warnings[0], /changed since zn last checked it/);
 });
 
-test('size limit: exactly 1 MiB is checked, one byte more is reported as not verified', { skip: !posix }, (t) => {
+test('size limit: exactly 1 MiB is checked, one byte more is reported as not verified', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const at = signed(t, 'a'.repeat(MIB));
   assert.deepEqual(at.run().warnings, []);
   const over = signed(t, 'a'.repeat(MIB + 1));
@@ -134,7 +134,7 @@ test('size limit: exactly 1 MiB is checked, one byte more is reported as not ver
   assert.deepEqual(r.seen, [], 'a file that was not checked leaves the baseline as it was');
 });
 
-test('a file that changes while it is verified: the warning stands and the change is seen on the next run', { skip: !posix }, (t) => {
+test('a file that changes while it is verified: the warning stands and the change is seen on the next run', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const s = signed(t, 'Example rules.\n');
   // the stand-in rewrites the file, then judges the content it read before: a signature of other bytes fails
   fs.writeFileSync(s.file + '.sig', sha('Other bytes.\n') + ' test-key-one\n');
@@ -155,7 +155,7 @@ test('a file that changes while it is verified: the warning stands and the chang
 
 // A signed file that cannot be read must be reported, not skipped.
 test('a signed file that cannot be read is reported as not verified', {
-  skip: !posix || isRoot,
+  skip: (!posix && 'the fake cosign is a shell script') || (isRoot && 'root reads every file'),
 }, (t) => {
   const s = signed(t, 'Example rules.\n');
   fs.chmodSync(s.file, 0o000);
@@ -168,7 +168,7 @@ test('a signed file that cannot be read is reported as not verified', {
 });
 
 // The same for an I/O error while reading (the file is there, the read fails).
-test('a signed file whose read fails with an I/O error is reported as not verified', { skip: !posix }, (t) => {
+test('a signed file whose read fails with an I/O error is reported as not verified', { skip: !posix && 'the fake cosign is a shell script' }, (t) => {
   const s = signed(t, 'Example rules.\n');
   const real = fs.readFileSync;
   fs.readFileSync = function (f, ...rest) {
@@ -183,7 +183,7 @@ test('a signed file whose read fails with an I/O error is reported as not verifi
   assert.deepEqual(r.seen, []);
 });
 
-test('an unreadable file with no signature stays quiet, and a missing file is skipped as before', { skip: !posix || isRoot }, (t) => {
+test('an unreadable file with no signature stays quiet, and a missing file is skipped as before', { skip: (!posix && 'the fake cosign is a shell script') || (isRoot && 'root reads every file') }, (t) => {
   const d = tempDir(t, 'zn-sig-fc-');
   const file = path.join(d, 'AGENTS.md');
   fs.writeFileSync(file, 'Example rules.\n');

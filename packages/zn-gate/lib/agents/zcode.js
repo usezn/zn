@@ -48,7 +48,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
-const launcher = require('./launcher');
+const launcher = () => require('./launcher'); // only installing and removing hooks needs it
 const { whichSync } = require('../broker/markers');
 const { shQuote, portablePath } = require('../shell-quote');
 const { writeFileAtomic } = require('../broker/files');
@@ -404,13 +404,13 @@ function handlerFor(opts = {}, notes = []) {
   const runner = opts.runnerPath || cfg.runnerPath();
   if (platform === 'win32') {
     return (event) => {
-      const script = launcher.windowsScript(id, event, node, runner, { deadlineS: opts.deadlineS || LAUNCHER_DEADLINE_S });
+      const script = launcher().windowsScript(id, event, node, runner, { deadlineS: opts.deadlineS || LAUNCHER_DEADLINE_S });
       if (!script) return { type: 'command', command: cfg.hookCommandWindows(id, opts), ...base };
-      const [file, ...args] = launcher.windowsScriptCommand(script).split(' ');
+      const [file, ...args] = launcher().windowsScriptCommand(script).split(' ');
       return { type: 'process', command: file, args, ...base };
     };
   }
-  const file = launcher.writeLauncher(id, node, runner, { ...opts, deadlineS: LAUNCHER_DEADLINE_S });
+  const file = launcher().writeLauncher(id, node, runner, { ...opts, deadlineS: LAUNCHER_DEADLINE_S });
   // Linux: the static launcher first (see static-launcher.js), which starts the launcher script with no loader variable left.
   const sl = require('./static-launcher');
   const st = sl.useStatic(opts, notes, id);
@@ -636,7 +636,7 @@ function uninstall(opts = {}) {
   // The launcher (see handlerFor) is shared by every config of this machine: one uninstall leaves it in place,
   // only the machine-wide uninstall (opts.removeLauncher) deletes it.
   if (opts.removeLauncher === true) {
-    try { fs.unlinkSync(launcher.launcherFile(id, opts)); } catch (_) { /* none */ }
+    try { fs.unlinkSync(launcher().launcherFile(id, opts)); } catch (_) { /* none */ }
   }
   return report;
 }

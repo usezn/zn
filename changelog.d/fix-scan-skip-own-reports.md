@@ -1,2 +1,0 @@
-### Fixed
-- `zn-gate scan --format json` now marks its output (`report_kind`, `report_version`). When a saved report sits in the scanned folder, `scan` analyses it like any other file and says that it looks like a saved zn-gate report: a `Note:` line in the text summary, a notice in the GitHub output, and its path in `zn_gate_reports` in the JSON output. Save reports outside the scanned folder so a later scan does not report their quoted findings again.

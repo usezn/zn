@@ -77,7 +77,7 @@ const { claudeCodePolicyWarnings, managedDir } = require('./managed-policy');
 const cfg = require('./config-file');
 const { configParseError } = require('../config-parse');
 const { hooksOf, backup } = cfg;
-const launcher = require('./launcher');
+const launcher = () => require('./launcher'); // only installing and removing hooks needs it
 const { isSecretsToolName } = require('../broker/secrets-tools');
 
 const id = 'claude-code';
@@ -403,7 +403,7 @@ function stripOurs(groups) {
   const out = [];
   for (const g of groups) {
     if (!g || !Array.isArray(g.hooks)) { out.push(g); continue; }
-    const hooks = g.hooks.filter((h) => !(h && typeof h.command === 'string' && (OUR_COMMAND_RE.test(entryText(h)) || launcher.isProjectGuard(h.command, id))));
+    const hooks = g.hooks.filter((h) => !(h && typeof h.command === 'string' && (OUR_COMMAND_RE.test(entryText(h)) || launcher().isProjectGuard(h.command, id))));
     if (hooks.length) out.push({ ...g, hooks });
   }
   return out;
@@ -445,16 +445,16 @@ function ourHooks(command, extra = {}) {
 function commandFor(opts = {}, notes = []) {
   if (opts.command) return hookCommand(opts);
   // A project install names `zn` on the PATH inside zn's own start guard (launcher.projectShCommand): a missing zn or Node.js blocks.
-  if ((opts.scope || 'user') === 'project') return (event) => launcher.projectShCommand(id, event);
+  if ((opts.scope || 'user') === 'project') return (event) => launcher().projectShCommand(id, event);
   const node = opts.nodePath || process.execPath;
   const runner = opts.runnerPath || runnerPath();
-  const file = launcher.writeLauncher(id, node, runner, { ...opts, deadlineS: launcher.launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
+  const file = launcher().writeLauncher(id, node, runner, { ...opts, deadlineS: launcher().launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
   // Linux: the static launcher in exec form (`args`: Claude Code starts it with no shell), so no dynamic loader runs before zn can
   // refuse a loader variable (see static-launcher.js). Elsewhere, or when it cannot be set up, the launcher script as before.
   const sl = require('./static-launcher');
   const st = sl.useStatic(opts, notes, id);
   if (st) return (event) => ({ command: st, args: sl.execParts(st, id, event, file, [event]).slice(1) });
-  return (event) => launcher.launcherCommand(file, event, opts.platform);
+  return (event) => launcher().launcherCommand(file, event, opts.platform);
 }
 
 function mcpServerConfig(opts = {}) {
@@ -601,7 +601,7 @@ function uninstall(opts = {}) {
       // so uninstalling one profile leaves it in place: deleting it would make the other profiles' hooks exit 127,
       // which Claude Code runs through as a non-blocking error. Only the machine-wide uninstall removes it.
       if ((opts.scope || 'user') !== 'project' && opts.removeLauncher === true) {
-        try { fs.unlinkSync(launcher.launcherFile(id, opts)); } catch (_) { /* none */ }
+        try { fs.unlinkSync(launcher().launcherFile(id, opts)); } catch (_) { /* none */ }
       }
     }
   }
