@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.19.0] - 2026-12-23
+## [1.19.0] - 2026-12-24
 
 zn-gate 1.19.0 brings the work done since 1.18.0. It adds signed checkpoints for the evidence ledger and evidence packs (hybrid Ed25519 and ML-DSA-65), evidence packs and OCSF and Timesketch exports of the decision log, opt-in canary credentials, an opt-in check of signed instruction files, and an experimental read-only auto-allow for Claude Code that is off by default. Most of the release is hardening: the command, shell and outgoing request checks read more ways of writing a command, and the evidence tools refuse damaged, linked or replaced files instead of reporting them as valid. If you set `ZN_HOME`, read the note under Changed before you upgrade: your agents now always use the vault in your account's own `~/.zn`. The OpenCode plugin is for OpenCode 1.x; OpenCode 2.x is not covered yet. The security fixes are listed under Security. Update with `npm install -g zn-gate` or `pip install -U zn-gate`, and report problems at https://github.com/usezn/zn/issues.
 
