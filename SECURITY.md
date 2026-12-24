@@ -119,6 +119,7 @@ We gratefully acknowledge independent security researchers who have helped prote
 | **2026-09-30** | [SEC-2026-02](docs/advisories/SEC-2026-02.md) | Insufficient session and token revocation on password reset (CWE-613) | **[Ganesh RK](https://www.linkedin.com/in/ganesh-rk-6b827828a/)** |
 | **2026-10** | [SEC-2026-03](https://usezn.com/security/) | Incomplete session revocation on password change (CWE-613 follow-up) | **[Akshay Gore](https://www.linkedin.com/in/akshay-gore-512737345/)** |
 | **2026-10** | [SEC-2026-04](https://usezn.com/security/) | Session termination flow hardening (logout redirects & error handling) | **Sudarshan Dhanvai** |
+| **2026-12** | [SEC-2026-42](https://usezn.com/security/) | Hosted MCP server: analysis did not apply the full detection path | **[Harisaran S](https://www.linkedin.com/in/harisaran-s-a08a1b333/)** |
 
 **Who is listed.** A report received on or after 18 December 2026 is listed here when it meets all of these conditions:
 
@@ -132,7 +133,23 @@ Informational reports and hardening suggestions without a demonstrated impact ar
 
 ## Security Advisories
 
+* [GHSA-7826-w8pm-rgxf](https://github.com/usezn/zn/security/advisories/GHSA-7826-w8pm-rgxf) — *Command check let some refused deletes, disk overwrites and piped downloads through (npm >= 1.14.0-rc.2, < 1.19.0; PyPI >= 1.14.0rc2, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-rg8x-jx52-c3c6](https://github.com/usezn/zn/security/advisories/GHSA-rg8x-jx52-c3c6) — *Agent hook gaps: unnamed events, unusable settings file, MCP config edits, OpenCode PATH (npm >= 1.5.0-beta.1, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-mxrx-r6w3-pj7c](https://github.com/usezn/zn/security/advisories/GHSA-mxrx-r6w3-pj7c) — *Hooks did not recognise protected paths in some Windows, WSL, relative, wildcard and variable forms (npm >= 1.5.0-beta.1, < 1.19.0; PyPI >= 1.14.0rc2, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-849w-fx6g-34cp](https://github.com/usezn/zn/security/advisories/GHSA-849w-fx6g-34cp) — *A command that is slow to check could run before the agent hooks answered (npm >= 1.5.0-beta.1, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-c6jh-59gm-8p5c](https://github.com/usezn/zn/security/advisories/GHSA-c6jh-59gm-8p5c) — *Agent hooks allowed a find command that deletes or changes zn's own vault, settings and audit log (npm >= 1.5.0-beta.1, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-2qw8-6h8m-pjp9](https://github.com/usezn/zn/security/advisories/GHSA-2qw8-6h8m-pjp9) — *Some credential uploads and secret values were not caught by the hooks and scrubber (npm >= 1.5.0-beta.1, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-7hcp-9hmm-xwx2](https://github.com/usezn/zn/security/advisories/GHSA-7hcp-9hmm-xwx2) — *Command check did not read piped downloads behind an unknown leading program or piped to pwsh (npm >= 1.14.0-rc.2, < 1.19.0; PyPI >= 1.14.0rc2, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-5267-5cf5-wwq7](https://github.com/usezn/zn/security/advisories/GHSA-5267-5cf5-wwq7) — *Unicode spaces let some refused commands pass the command check and the agent hooks (npm >= 1.5.0-beta.1, < 1.19.0; PyPI >= 1.14.0rc2, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-823r-7482-wghm](https://github.com/usezn/zn/security/advisories/GHSA-823r-7482-wghm) — *`ZN_LOCAL_ONLY` set to 1, yes, on or TRUE was ignored, so redacted text could still go to the cloud check (npm >= 1.2.3, <= 1.18.0; PyPI >= 1.2.4, <= 1.18.0; fixed in 1.19.0)*
+* [GHSA-53h2-jjrg-7cfv](https://github.com/usezn/zn/security/advisories/GHSA-53h2-jjrg-7cfv) — *Library checks could pass input that is not plain text, or objects with their own reading code, unread (npm >= 1.14.0-rc.2, < 1.19.0; PyPI >= 1.2.2, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-2q4v-cgvj-96pr](https://github.com/usezn/zn/security/advisories/GHSA-2q4v-cgvj-96pr) — *Environment variables of the agent could run code in the hook launcher before the call was checked (npm >= 1.5.0-beta.1, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-xphx-4qr3-qpf6](https://github.com/usezn/zn/security/advisories/GHSA-xphx-4qr3-qpf6) — *`hooks install --project` followed links that a repository ships at an agent's settings path (npm >= 1.5.0-beta.1, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-7wh3-vjj2-mm8q](https://github.com/usezn/zn/security/advisories/GHSA-7wh3-vjj2-mm8q) — *A secret at the start of a line inside JSON text was not masked (npm >= 1.2.3, < 1.19.0; PyPI >= 1.2.3, < 1.19.0; fixed in 1.19.0)*
+* [GHSA-fw5j-x7pj-8c5q](https://github.com/usezn/zn/security/advisories/GHSA-fw5j-x7pj-8c5q) — *An ANSI colour escape inside or right before a secret stopped secret redaction (npm <= 1.18.0; PyPI <= 1.18.0; fixed in 1.19.0)*
+* [GHSA-w7qq-wjh4-8664](https://github.com/usezn/zn/security/advisories/GHSA-w7qq-wjh4-8664) — *A crafted line of plain text could crash the gateway process (denial of service) (Rust gateway 1.18.0; fixed in 1.19.0)*
 * [GHSA-q27p-hqf7-hfw3](https://github.com/usezn/zn/security/advisories/GHSA-q27p-hqf7-hfw3) — *zn-gate agent hooks for Node.js 1.5.0-beta.1 to 1.17.0 on Linux: a loader environment variable set for the agent could stop every hook before it runs, so tool calls went unchecked (fixed in 1.18.0)*
+* [GHSA-7p6c-c225-jx2r](https://github.com/usezn/zn/security/advisories/GHSA-7p6c-c225-jx2r) — *Tool arguments and results nested more than ~8 levels deep skip all checks (PyPI <= 1.13.1; fixed in 1.14.0)*
 * [GHSA-q7p5-7x6r-fm4r](https://github.com/usezn/zn/security/advisories/GHSA-q7p5-7x6r-fm4r) — *zn-gate for Python 1.2.3 to 1.13.0: the LangChain callback handler did not stop blocked tool calls or hide secrets in tool output (fixed in 1.13.1)*
 * [GHSA-qwh8-5vj5-mvj8](https://github.com/usezn/zn/security/advisories/GHSA-qwh8-5vj5-mvj8) — *zn-gate for Node.js 1.2.3 to 1.12.0: shield, check_tool_result and optional cloud analysis did not redact some provider token formats (fixed in 1.13.0)*
 * [GHSA-rccq-h3xc-j9qj](https://github.com/usezn/zn/security/advisories/GHSA-rccq-h3xc-j9qj) — *zn-gate agent hooks for Node.js 1.5.0 to 1.11.0: a protected file reached indirectly, or a command too long or slow to check, could be read or run without being checked (fixed in 1.12.0)*
