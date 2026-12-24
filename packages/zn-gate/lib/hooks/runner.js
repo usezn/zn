@@ -2744,7 +2744,9 @@ async function decideAttachment(ev, d, agentId, opts) {
   return {
     decision: 'deny',
     stats: { detections: Object.fromEntries(kinds.map((k) => [k, 1])) },
-    message: 'zn: this message was not sent because a file attached to it contains a secret (' + kinds.map(kindLabel).join(', ') + '). ' +
+    message: got.folder
+      ? 'zn: this message was not sent because a name in a folder attached to it contains a secret (' + kinds.map(kindLabel).join(', ') + '). Send the message without the folder, or rename the file first.'
+      : 'zn: this message was not sent because a file attached to it contains a secret (' + kinds.map(kindLabel).join(', ') + '). ' +
       'Send the message without it, or take the value out of the file first. The agent can still open the file itself: zn then replaces the value before the model sees it.',
   };
 }

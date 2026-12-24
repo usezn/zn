@@ -54,11 +54,34 @@ test('text without a secret, an image and a folder are sent', async (t) => {
   }
 });
 
+test('the names in an attached folder are read, because OpenCode sends them', async (t) => {
+  const p = project(t);
+  const src = pathToFileURL(path.join(p.app, 'src')).href;
+  const { openAttachment } = require('../lib/hooks/attachment');
+  for (const f of ['b.js', 'a.js', '.env']) fs.writeFileSync(path.join(p.app, 'src', f), 'KEY=' + AWS);
+  fs.mkdirSync(path.join(p.app, 'src', 'lib'));
+  assert.deepEqual(openAttachment(src, () => null), { text: ['lib' + path.sep, '.env', 'a.js', 'b.js'].join('\n'), folder: true }, 'the text OpenCode 2.6.1 builds');
+  assert.deepEqual(await p.send({ uri: src }), { action: 'none' }, 'the contents are not sent, so they are not read');
+
+  for (const make of [(f) => fs.writeFileSync(f, ''), (f) => fs.mkdirSync(f), ...(process.platform === 'win32' ? [] : [(f) => fs.symlinkSync('a.js', f)])]) {
+    const f = path.join(p.app, 'src', 'backup-' + AWS + '.txt');
+    make(f);
+    denied(await p.send({ uri: src }), /a name in a folder attached to it contains a secret \([a-z]/);
+    denied(await p.send({ uri: src + '/' }), /a name in a folder/);
+    fs.rmSync(f, { recursive: true });
+  }
+  assert.deepEqual(await p.send({ uri: src }), { action: 'none' });
+
+  const real = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (d, ...rest) => { if (String(d).startsWith(path.join(p.app, 'src'))) throw Object.assign(new Error('no'), { code: 'EACCES' }); return real.call(fs, d, ...rest); });
+  denied(await p.send({ uri: src }), /the file or folder cannot be read/);
+});
+
 test('what zn cannot check is refused, with the reason', async (t) => {
   const p = project(t);
   for (const [uri, why] of [[p.put('a.pdf', PDF), /neither text nor an image/], [data(PDF, 'image/png'), /neither text nor an image/], [data(Buffer.concat([Buffer.from('BM key'), Buffer.alloc(20, 0xff)]), 'image/bmp'), /neither text nor an image/],
     ['media:sha256-0000', /starts with media:/], ['https://example.com/a.txt', /starts with https:/], ['DATA:text/plain,hello', /starts with data:/], ['notes.txt', /address cannot be read/], ['data:text/plain', /data address/],
-    ['data:text/plain;base64,aGVsbG8', /data address/], ['data:text/plain,%zz', /data address/], [pathToFileURL(path.join(p.app, 'gone.txt')).href, /file cannot be read/], [undefined, /no address/], [{ a: 1 }, /no address/],
+    ['data:text/plain;base64,aGVsbG8', /data address/], ['data:text/plain,%zz', /data address/], [pathToFileURL(path.join(p.app, 'gone.txt')).href, /file or folder cannot be read/], [undefined, /no address/], [{ a: 1 }, /no address/],
     [p.put('big.txt', 'a line of text\n'.repeat(70000)), /over 1 MB of text/], [p.put('huge.bin', Buffer.alloc(20 * 1024 * 1024 + 1)), /larger than 20 MB/]]) {
     denied(await p.send({ uri }), why);
   }

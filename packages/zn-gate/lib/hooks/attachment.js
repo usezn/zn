@@ -6,6 +6,7 @@
  * 20 MB is taken. What zn cannot read as text is refused, except an image: it is sent as it is.
  */
 const fs = require('fs');
+const path = require('path');
 const { fileURLToPath } = require('url');
 
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -38,9 +39,16 @@ function dataBytes(uri) {
   return bytes.toString('base64') === payload ? bytes : null; // OpenCode refuses any other spelling too
 }
 
+/** What OpenCode sends for a folder: the names in it, one per line, folders first and with a slash at the end. The names of links are read too. */
+function namesIn(dir) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).map((e) => ({ name: e.name, folder: e.isDirectory() }));
+  entries.sort((a, b) => (a.folder === b.folder ? a.name.localeCompare(b.name) : a.folder ? -1 : 1));
+  return entries.map((e) => e.name + (e.folder ? path.sep : '')).join('\n');
+}
+
 /**
- * {denied} with the message of the rule that refuses the file, {problem} with the reason zn cannot check it, or {text} (empty for an image
- * and for a folder). `denialOf(path)` is the check of a file the agent reads.
+ * {denied} with the message of the rule that refuses the file, {problem} with the reason zn cannot check it, or {text} (empty for an image;
+ * for a folder, the names in it, and then `folder` is set). `denialOf(path)` is the check of a file the agent reads.
  */
 function openAttachment(uri, denialOf) {
   if (typeof uri !== 'string' || !uri) return { problem: 'it has no address' };
@@ -61,11 +69,11 @@ function openAttachment(uri, denialOf) {
     if (denied) return { denied };
     try {
       const st = fs.statSync(file);
-      if (st.isDirectory()) return { text: '' };
+      if (st.isDirectory()) return { text: namesIn(file), folder: true };
       if (!st.isFile()) return { problem: 'it is not a regular file' };
       if (st.size > MAX_BYTES) return { problem: 'it is larger than 20 MB' };
       bytes = fs.readFileSync(file);
-    } catch (_) { return { problem: 'the file cannot be read' }; }
+    } catch (_) { return { problem: 'the file or folder cannot be read' }; }
   }
   if (bytes.length > MAX_BYTES) return { problem: 'it is larger than 20 MB' };
   const text = textOf(bytes);
