@@ -14,6 +14,7 @@ import os
 import random
 import re
 import secrets
+import stat
 import sys
 import time
 from datetime import datetime, timezone
@@ -24,6 +25,95 @@ def _redact(text: str) -> str:
     from .rules import mask_token_runs, redact_secrets  # local import avoids import cycles
     return mask_token_runs(redact_secrets(text)[0])
 
+_PREVIEW_MAX_DEPTH = 64
+# The preview keeps 120 characters, so only the start of the payload is redacted for it (see PREVIEW_REDACT_CHARS
+# in lib/evidence.js): 64 KB leaves room for a long secret that starts in the first 120 characters (a private
+# key block) to be matched whole, and keeps the work bounded however large the payload is.
+_PREVIEW_REDACT_CHARS = 64 * 1024
+
+
+def _redacted_json_head(value: Any) -> str:
+    """The compact JSON of a parsed value with the secrets of its string values redacted one value at a time (a
+    value that starts a string is read from its own start), built only as far as the preview needs: the walk goes
+    in serialisation order and stops once the text is longer than _PREVIEW_REDACT_CHARS, and a string is cut to
+    what is left of that budget before it is redacted. Nesting deeper than 64 levels is cut."""
+    from .rules import redact_named_value, redact_secrets  # local import avoids import cycles
+    out: List[str] = []
+    size = 0
+
+    def push(t: str) -> None:
+        nonlocal size
+        out.append(t)
+        size += len(t)
+
+    def dump(v: Any) -> str:
+        return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+
+    def walk(v: Any, depth: int, name: str = "") -> None:
+        if isinstance(v, str):
+            room = max(_PREVIEW_REDACT_CHARS - size, 0)
+            part = v[:room] if len(v) > room else v
+            # A value that its name makes a secret is masked whole, not only the keys inside it.
+            push(dump(redact_named_value(name, part) or redact_secrets(part)[0]))
+        elif isinstance(v, (list, tuple, dict)):
+            if depth >= _PREVIEW_MAX_DEPTH:
+                push('"[REDACTED_TOO_DEEP]"')
+            elif isinstance(v, dict):
+                push("{")
+                first = True
+                for k, item in v.items():
+                    if size > _PREVIEW_REDACT_CHARS:
+                        break
+                    if not first:
+                        push(",")
+                    first = False
+                    # The key as json.dumps writes it, cut to what is left of the budget first (a longer key
+                    # already fills the budget).
+                    room = max(_PREVIEW_REDACT_CHARS - size, 0)
+                    if isinstance(k, str) and len(k) > room:
+                        k = k[:room]
+                    push(dump({k: 0})[1:-3] + ":")
+                    walk(item, depth + 1, k if isinstance(k, str) else "")
+                push("}")
+            else:
+                push("[")
+                for i, item in enumerate(v):
+                    if size > _PREVIEW_REDACT_CHARS:
+                        break
+                    if i:
+                        push(",")
+                    walk(item, depth + 1)
+                push("]")
+        else:
+            push(dump(v))
+
+    walk(value, 0)
+    return "".join(out)
+
+
+def _preview_of(raw_payload: Any, payload_str: str) -> str:
+    """The preview of a payload (see previewForPayload in lib/evidence.js): the values are redacted before the
+    payload is written out as JSON (an object payload always, a payload that is JSON text when that finds more),
+    and the written text is redacted again as a whole. Only the start of the payload is read (the preview keeps
+    120 characters), so a large tool output is not scanned or copied a second time."""
+    direct = _redact(payload_str[:_PREVIEW_REDACT_CHARS]) or ""
+    source: Optional[str] = None
+    is_obj = isinstance(raw_payload, (dict, list))
+    try:
+        if is_obj:
+            source = _redacted_json_head(raw_payload)
+        elif (isinstance(raw_payload, str) and len(payload_str) <= _PREVIEW_REDACT_CHARS
+              and re.match(r"\s*[{[]", payload_str)):
+            source = _redacted_json_head(json.loads(payload_str))
+    except (ValueError, TypeError, RecursionError):
+        source = None
+    if source is None:
+        return direct
+    walked = _redact(source[:_PREVIEW_REDACT_CHARS]) or ""
+    return walked if is_obj or walked.count("[REDACTED_") > direct.count("[REDACTED_") else direct
+
+
+from ._safe_io import open_regular  # noqa: E402
 from .stats import zn_home  # noqa: E402  (one rule for the state folder: ~/.zn or ZN_HOME)
 
 ZN_DIR = zn_home()
@@ -33,9 +123,74 @@ GENESIS_HASH = "0" * 64
 
 def _ensure_dir(file_path: str) -> None:
     # The ledger directory is private to the user (POSIX; the mode is ignored on Windows).
+    # mkdir's mode is masked by the umask, and a new folder under a setgid parent (a shared TMPDIR, for one)
+    # inherits the setgid bit. chmod sets the exact mode afterwards, and 0700 clears that bit.
     dirname = os.path.dirname(file_path)
-    if dirname and not os.path.exists(dirname):
-        os.makedirs(dirname, mode=0o700, exist_ok=True)
+    if not dirname or os.path.exists(dirname):
+        return
+    # Create the missing folders one at a time, top down, so each one this call creates ends 0700.
+    # A folder that already existed is never touched.
+    missing = []
+    cur = dirname
+    while cur and not os.path.exists(cur):
+        missing.append(cur)
+        nxt = os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    for folder in reversed(missing):
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            continue
+        if os.name == "posix":
+            os.chmod(folder, 0o700)
+
+
+def _open_ledger_fd(file_path: str, create: bool = True) -> int:
+    """Opens the ledger once for reading and appending (O_APPEND: every write lands at the end) and
+    returns the descriptor. New files are created 0600 and an existing file that is readable by
+    others is restricted to 0600 (POSIX only), through the descriptor. A pipe or a device at the
+    path is refused, not written. With create=False the file is never created (FileNotFoundError if
+    it is missing). With create=True it is created exclusively. The caller closes the descriptor."""
+    # O_BINARY (Windows only): no \n -> \r\n translation, so the ledger and its exports are the same bytes everywhere.
+    # O_NONBLOCK, then a check: a pipe or a device at the log path is refused, not written.
+    # O_NOFOLLOW (Linux, macOS): a symlink planted at the log path is refused, not followed. Windows has no
+    # such flag (getattr gives 0 there), so the open stays as it was. (O_CREAT | O_EXCL never follows one either.)
+    flags = (os.O_RDWR | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
+    if create:
+        flags |= os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(file_path, flags, 0o600)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+            raise _symlink_error(file_path) from None
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise EvidenceLedgerError("Cannot write the evidence log: it is not a regular file")
+        if os.name == "posix" and st.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _symlink_error(file_path: str) -> OSError:
+    return OSError(
+        errno.ELOOP,
+        f"{file_path} is a symbolic link, and zn does not write the evidence log through a link. "
+        "Remove the link and zn creates a regular log there",
+    )
+
+
+def _refuse_symlinked_log(file_path: str) -> None:
+    """Early, friendly check; the O_NOFOLLOW open in _open_ledger_fd is what enforces it."""
+    if os.path.islink(file_path):
+        raise _symlink_error(file_path)
 
 
 def _open_for_append(file_path: str) -> TextIO:
@@ -43,16 +198,21 @@ def _open_for_append(file_path: str) -> TextIO:
     file that is readable by others is restricted to 0600 (POSIX only). If the file is
     not empty and its last byte is not a newline, a newline is written first so the next
     record starts its own line (the caller holds the write lock)."""
-    fd = os.open(file_path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        fd = _open_ledger_fd(file_path, create=False)
+    except FileNotFoundError:
+        try:
+            fd = _open_ledger_fd(file_path)
+        except FileExistsError:
+            # The file appeared between the two opens: open it as it is, without creating.
+            fd = _open_ledger_fd(file_path, create=False)
     try:
         st = os.fstat(fd)
-        if os.name == "posix" and st.st_mode & 0o077:
-            os.fchmod(fd, 0o600)
         if st.st_size > 0:
             os.lseek(fd, st.st_size - 1, os.SEEK_SET)
             if os.read(fd, 1) != b"\n":
                 os.write(fd, b"\n")  # O_APPEND: always lands at the end of the file
-        return os.fdopen(fd, "a", encoding="utf-8")
+        return os.fdopen(fd, "a", encoding="utf-8", newline="")  # "\n" stays "\n"
     except BaseException:
         os.close(fd)
         raise
@@ -87,7 +247,7 @@ def _read_ledger(file_path: str) -> Tuple[List[str], Dict[int, str]]:
     bad maps a 0-based line index to the reason that line is not valid UTF-8.
     Raises EvidenceLedgerError when the file cannot be read."""
     try:
-        with open(file_path, "rb") as f:
+        with open_regular(file_path) as f:
             raw = f.read()
     except OSError as e:
         raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
@@ -109,22 +269,39 @@ def _read_last_line(file_path: str) -> Optional[bytes]:
     """Returns the last non-empty line as bytes (None for an empty or whitespace-only file),
     reading only the end of the file."""
     try:
-        with open(file_path, "rb") as f:
-            size = f.seek(0, os.SEEK_END)
-            window = 65536
-            while True:
-                start = max(0, size - window)
-                f.seek(start)
-                buf = f.read(size - start).rstrip(b" \t\r\n")
-                if buf:
-                    nl = buf.rfind(b"\n")
-                    if nl >= 0 or start == 0:
-                        return buf[nl + 1:].strip(_WS)
-                elif start == 0:
-                    return None
-                window *= 2
+        with open_regular(file_path) as f:
+            return _last_line_of_fd(f.fileno())
     except OSError as e:
         raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+
+
+def _read_exact(fd: int, offset: int, length: int) -> bytes:
+    os.lseek(fd, offset, os.SEEK_SET)
+    chunks: List[bytes] = []
+    while length > 0:
+        part = os.read(fd, length)
+        if not part:
+            break
+        chunks.append(part)
+        length -= len(part)
+    return b"".join(chunks)
+
+
+def _last_line_of_fd(fd: int) -> Optional[bytes]:
+    """The last non-empty line of the file behind an open descriptor (None for an empty or
+    whitespace-only file). Raises OSError."""
+    size = os.fstat(fd).st_size
+    window = 65536
+    while True:
+        start = max(0, size - window)
+        buf = _read_exact(fd, start, size - start).rstrip(b" \t\r\n")
+        if buf:
+            nl = buf.rfind(b"\n")
+            if nl >= 0 or start == 0:
+                return buf[nl + 1:].strip(_WS)
+        elif start == 0:
+            return None
+        window *= 2
 
 
 def _corrupt_result(total: int, index: int, error: str) -> Dict[str, Any]:
@@ -138,7 +315,35 @@ def get_last_hash(file_path: str = EVIDENCE_FILE) -> str:
     silently restart the chain. Damage earlier in the file is for verify_evidence_ledger to find."""
     if not os.path.exists(file_path):
         return GENESIS_HASH
-    last = _read_last_line(file_path)
+    return _hash_of_last_line(_read_last_line(file_path))
+
+
+def _last_hash_of_fd(fd: int) -> str:
+    """get_last_hash for a ledger that is already open: reads through the same descriptor the
+    record is then appended to, so the file read and the file written cannot be two different
+    files (a path swapped in between)."""
+    try:
+        last = _last_line_of_fd(fd)
+    except OSError as e:
+        raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+    return _hash_of_last_line(last)
+
+
+def _append_line_fd(fd: int, line: str) -> None:
+    """Appends one line through the open descriptor. If the file is not empty and its last byte is
+    not a newline, the newline goes out in the same write, so the record starts its own line."""
+    size = os.fstat(fd).st_size
+    prefix = b""
+    if size > 0:
+        os.lseek(fd, size - 1, os.SEEK_SET)
+        if os.read(fd, 1) != b"\n":
+            prefix = b"\n"
+    view = memoryview(prefix + line.encode("utf-8"))
+    while view:  # O_APPEND: every write lands at the end of the file
+        view = view[os.write(fd, view):]
+
+
+def _hash_of_last_line(last: Optional[bytes]) -> str:
     if last is None:
         return GENESIS_HASH
     try:
@@ -179,10 +384,12 @@ def _read_lock_token(lock_path: str) -> Optional[str]:
         return None
 
 
-def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT) -> str:
+def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT, stale_after: Optional[float] = None) -> str:
     """Takes the lock and returns this writer's token (pid + random bytes), which is written into
     the lock file. The token lets a writer tell its own lock from one taken over after it was
-    considered stale: it only releases, and only appends, while the file still holds its token."""
+    considered stale: it only releases, and only appends, while the file still holds its token.
+    stale_after: seconds after which a lock counts as stale (default LOCK_STALE); the checkpoint
+    sidecar lock uses a longer window because its holder does more work."""
     # NaN, infinity or a negative wait would never time out (or time out at once): use the default.
     if not (isinstance(wait, (int, float)) and not isinstance(wait, bool)
             and math.isfinite(wait) and wait >= 0):
@@ -228,13 +435,17 @@ def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT) -> str:
         stale = False
         try:
             # abs(): a lock dated in the future (clock moved back) is stale too.
-            stale = abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE
+            stale = abs(time.time() - os.stat(lock_path).st_mtime) > _stale_window(stale_after)
         except OSError:
             pass  # gone or unreadable: wait a moment and try again
-        if stale and _break_stale_lock(lock_path, token):
+        if stale and _break_stale_lock(lock_path, token, stale_after):
             continue
         time.sleep(delay + random.random() * delay)
         delay = min(delay * 2, 0.05)
+
+
+def _stale_window(stale_after: Optional[float]) -> float:
+    return LOCK_STALE if stale_after is None else stale_after
 
 
 # Test seams: they let a test run code between two steps of the break protocol.
@@ -252,19 +463,19 @@ def _release_mutex(mutex: str, token: str) -> None:
             pass
 
 
-def _reclaim_stale_mutex(mutex: str, token: str) -> None:
+def _reclaim_stale_mutex(mutex: str, token: str, stale_after: Optional[float] = None) -> None:
     """A mutex older than the stale window belongs to a breaker that died. Move it aside first
     (never delete by the shared path: a new mutex may have been created since we looked), and put
     it back with link() if what we moved turns out to be fresh."""
     try:
-        if abs(time.time() - os.stat(mutex).st_mtime) <= LOCK_STALE:
+        if abs(time.time() - os.stat(mutex).st_mtime) <= _stale_window(stale_after):
             return
         if _test_hooks.get("before_mutex_reclaim"):
             _test_hooks["before_mutex_reclaim"](mutex)
         aside = f"{mutex}-reclaim-{token.replace(':', '-')}"
         os.rename(mutex, aside)
         try:
-            fresh = abs(time.time() - os.stat(aside).st_mtime) <= LOCK_STALE
+            fresh = abs(time.time() - os.stat(aside).st_mtime) <= _stale_window(stale_after)
         except OSError:
             fresh = False
         if fresh:
@@ -280,7 +491,7 @@ def _reclaim_stale_mutex(mutex: str, token: str) -> None:
         pass  # gone or busy: wait and retry
 
 
-def _break_stale_lock(lock_path: str, token: str) -> bool:
+def _break_stale_lock(lock_path: str, token: str, stale_after: Optional[float] = None) -> bool:
     """Breaks a stale lock. Breakers take a short-lived `<log>.lock.break` mutex first and judge the
     lock stale again inside it: without it, a breaker that judged the old lock stale could rename
     away a fresh lock another writer had just created, and that writer would then see its lock
@@ -290,7 +501,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         fd = os.open(mutex, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError:
         # Another breaker is working. A mutex left by a dead process is removed after a while.
-        _reclaim_stale_mutex(mutex, token)
+        _reclaim_stale_mutex(mutex, token, stale_after)
         return False
     try:
         os.write(fd, token.encode("utf-8"))
@@ -313,7 +524,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         # the stale file still exists, so what is judged stale here is still the stale file.
         stale = False
         try:
-            stale = abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE
+            stale = abs(time.time() - os.stat(lock_path).st_mtime) > _stale_window(stale_after)
         except OSError:
             pass  # gone
         if not stale:
@@ -327,7 +538,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         # Defense in depth: if what we moved is not stale after all, put it back with link()
         # (atomic, fails if a lock exists again) before deleting our copy.
         try:
-            fresh = abs(time.time() - os.stat(aside).st_mtime) <= LOCK_STALE
+            fresh = abs(time.time() - os.stat(aside).st_mtime) <= _stale_window(stale_after)
         except OSError:
             fresh = False
         if fresh:
@@ -339,7 +550,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
             os.unlink(aside)
         except OSError:
             pass
-        _sweep_stale_leftovers(lock_path)
+        _sweep_stale_leftovers(lock_path, stale_after)
         return True
     finally:
         if _test_hooks.get("before_mutex_release"):
@@ -347,7 +558,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         _release_mutex(mutex, token)
 
 
-def _sweep_stale_leftovers(lock_path: str) -> None:
+def _sweep_stale_leftovers(lock_path: str, stale_after: Optional[float] = None) -> None:
     """Leftovers `<log>.lock.stale-*` only exist when a process died between renaming a stale lock
     and deleting it. Remove a few old ones after a stale lock was broken; errors are ignored."""
     try:
@@ -362,7 +573,7 @@ def _sweep_stale_leftovers(lock_path: str) -> None:
                 break
             try:
                 p = os.path.join(directory, name)
-                if abs(time.time() - os.stat(p).st_mtime) > LOCK_STALE:
+                if abs(time.time() - os.stat(p).st_mtime) > _stale_window(stale_after):
                     os.unlink(p)
             except OSError:
                 pass
@@ -499,25 +710,42 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
     try:
         _ensure_dir(file_path)
         token = _acquire_lock(lock_path, lock_wait)
+        _refuse_symlinked_log(file_path)
+        # One descriptor for the whole step: the last hash is read from it and the record is
+        # appended to it. With two opens of the path, a file swapped in between would take the
+        # record while the hash came from the other file, and verify would report a broken chain.
+        # An existing ledger is opened without O_CREAT. A missing one is not created until the
+        # lock is confirmed ours and the event is ready to be written, so a rejected event or a
+        # lost lock leaves no file behind (a missing ledger is not a damaged one: genesis).
+        fd: Optional[int] = None
         try:
-            prev_hash = get_last_hash(file_path)
-        except EvidenceLedgerError as e:
-            now = time.monotonic()
-            if _last_warn is None or now - _last_warn >= WARN_INTERVAL:
-                _last_warn = now
-                sys.stderr.write(
-                    f"zn-gate: the evidence log {file_path} is damaged ({e}). "
-                    "Events are not being recorded. Run 'zn-gate evidence --verify' for details. "
-                    f"{recovery_hint(file_path)}\n"
-                )
-            return None
-        final_record = _build_record(event, prev_hash)
-        # Still our lock? If it was taken over (this process was stalled for over 10 s) the last
-        # hash read above may be out of date: write nothing rather than fork the chain.
-        if not _owns_lock(lock_path, token):
-            raise EvidenceLockError("the write lock was taken over")
-        with _open_for_append(file_path) as f:
-            f.write(_canonical(final_record) + "\n")
+            try:
+                try:
+                    fd = _open_ledger_fd(file_path, create=False)
+                except FileNotFoundError:
+                    fd = None
+                prev_hash = GENESIS_HASH if fd is None else _last_hash_of_fd(fd)
+            except EvidenceLedgerError as e:
+                now = time.monotonic()
+                if _last_warn is None or now - _last_warn >= WARN_INTERVAL:
+                    _last_warn = now
+                    sys.stderr.write(
+                        f"zn-gate: the evidence log {file_path} is damaged ({e}). "
+                        "Events are not being recorded. Run 'zn-gate evidence --verify' for details. "
+                        f"{recovery_hint(file_path)}\n"
+                    )
+                return None
+            final_record = _build_record(event, prev_hash)
+            # Still our lock? If it was taken over (this process was stalled for over 10 s) the last
+            # hash read above may be out of date: write nothing rather than fork the chain.
+            if not _owns_lock(lock_path, token):
+                raise EvidenceLockError("the write lock was taken over")
+            if fd is None:
+                fd = _open_ledger_fd(file_path)  # first record: create the ledger now, exclusively
+            _append_line_fd(fd, _canonical(final_record) + "\n")
+        finally:
+            if fd is not None:
+                os.close(fd)
         return final_record
     except (OSError, EvidenceLockError) as e:
         # A log problem (no permission, a full disk, a busy lock) must never break the caller.
@@ -569,7 +797,7 @@ def _build_record(event: Dict[str, Any], prev_hash: str) -> Dict[str, Any]:
         "tool_name": event.get("tool_name") or event.get("tool") or "unknown",
         "payload_sha256": payload_sha256,
         # Redact the full payload first, then cut, so a secret straddling the cut is not leaked.
-        "payload_preview": (_redact(payload_str) or "")[:120],
+        "payload_preview": _preview_of(payload_raw, payload_str)[:120],
         "verdict": event.get("verdict") or "allow",
         "rule": event.get("rule") or None,
         "reason": event.get("reason") or None,
@@ -599,7 +827,7 @@ _RECORD_START = '{"id":"ev_'
 
 def _ends_with_newline(file_path: str) -> bool:
     try:
-        with open(file_path, "rb") as f:
+        with open_regular(file_path) as f:
             size = f.seek(0, os.SEEK_END)
             if size == 0:
                 return True
@@ -628,9 +856,12 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
     """
     Verifies the cryptographic integrity of the entire ledger chain from genesis.
     Returns { "valid": bool, "total": int, "verified": int, "broken_index": Optional[int], "error": Optional[str] }
+    and, when the chain is intact, "tip_record_hash" (the last record's hash, None for an empty log). The chain
+    has no key: intact means no record was changed or removed in the middle, not that the log was not cut
+    short or rewritten as a whole.
     """
     if not os.path.exists(file_path):
-        return {"valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None}
+        return {"valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None, "tip_record_hash": None}
 
     try:
         lines, bad = _read_ledger(file_path)
@@ -690,7 +921,8 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
 
         expected_prev = recorded_hash
 
-    return {"valid": True, "total": len(lines), "verified": len(lines), "broken_index": None, "error": None}
+    return {"valid": True, "total": len(lines), "verified": len(lines), "broken_index": None, "error": None,
+            "tip_record_hash": expected_prev if lines else None}
 
 
 def get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> Dict[str, Any]:
@@ -760,89 +992,19 @@ def get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> Dict[
     }
 
 
-def export_evidence_ledger(file_path: Optional[str] = None, format: str = "jsonl") -> Dict[str, Any]:
+def export_evidence_ledger(file_path: Optional[str] = None, format: str = "jsonl",
+                           include_preview: bool = False) -> Dict[str, Any]:
     """
     Exports the evidence ledger into JSONL or CSV with cryptographic verification.
     Suitable for enterprise compliance audits (SOC 2, ISO 27001, EU AI Act Art. 12).
+    format 'timesketch' (JSON Lines) and 'timesketch-csv' give Timesketch events, see evidence_timesketch.
     """
     target_path = file_path if file_path else EVIDENCE_FILE
-    norm_format = "csv" if (format or "jsonl").lower() == "csv" else "jsonl"
-
-    if not os.path.exists(target_path):
-        empty_content = (
-            "timestamp,verdict,phase,tool_name,agent_environment,rule,reason,payload_sha256,record_hash,prev_hash,latency_us\n"
-            if norm_format == "csv"
-            else ""
-        )
-        return {
-            "content": empty_content,
-            "format": norm_format,
-            "valid": True,
-            "tip_hash": GENESIS_HASH,
-            "total": 0,
-        }
-
-    verify_result = verify_evidence_ledger(target_path)
-    try:
-        lines, _bad = _read_ledger(target_path)
-    except EvidenceLedgerError:
-        lines = []
-
-    tip_hash = GENESIS_HASH
-    if lines:
-        try:
-            tip_hash = json.loads(lines[-1]).get("record_hash", GENESIS_HASH)
-        except Exception:
-            pass
-
-    if norm_format == "csv":
-        headers = [
-            "timestamp",
-            "verdict",
-            "phase",
-            "tool_name",
-            "agent_environment",
-            "rule",
-            "reason",
-            "payload_sha256",
-            "record_hash",
-            "prev_hash",
-            "latency_us",
-        ]
-        rows = [",".join(headers)]
-        for line in lines:
-            try:
-                obj = json.loads(line)
-                row_vals = []
-                for h in headers:
-                    val = str(obj.get(h, "")) if obj.get(h) is not None else ""
-                    escaped = val.replace('"', '""')
-                    row_vals.append(f'"{escaped}"')
-                rows.append(",".join(row_vals))
-            except Exception:
-                pass
-
-        return {
-            "content": "\n".join(rows) + "\n",
-            "format": "csv",
-            "valid": verify_result["valid"],
-            "error": verify_result.get("error"),
-            "tip_hash": tip_hash,
-            "total": len(lines),
-        }
-
-    try:
-        with open(target_path, "rb") as f:
-            # Same line endings as reading in text mode (Windows writes CRLF).
-            raw = f.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
-    except OSError:
-        raw = ""
-
-    return {
-        "content": raw if raw.endswith("\n") else raw + "\n",
-        "format": "jsonl",
-        "valid": verify_result["valid"],
-        "error": verify_result.get("error"),
-        "tip_hash": tip_hash,
-        "total": len(lines),
-    }
+    asked = (format or "jsonl").lower()
+    if asked in ("timesketch", "timesketch-csv", "ocsf"):
+        from .evidence_timesketch import export_timesketch  # local import: that module imports this one
+        return export_timesketch(target_path, asked, include_preview)
+    norm_format = "csv" if asked == "csv" else "jsonl"
+    # Same rendering and chain check as the npm package (lib/evidence_export.js).
+    from .evidence_timesketch import export_plain  # local import: that module imports this one
+    return export_plain(target_path, norm_format)

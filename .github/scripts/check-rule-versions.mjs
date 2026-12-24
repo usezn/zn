@@ -5,6 +5,8 @@
 // Versions look like YYYY-MM-DD.N. The date compares as text and N as an integer, so
 // 2026-10-22.10 is newer than 2026-10-22.9. A pull request fails when:
 //   - a version is older than the one at the merge base with <base-ref>;
+//   - files of a layer changed and <base-ref> has since taken the same or a newer version
+//     (renumber-rule-versions.mjs picks a free one);
 //   - files of a layer changed since the merge base but the layer's version did not;
 //   - the Node and Python packages disagree on RULES_VERSION or COMMAND_RULES_VERSION.
 // A constant that does not exist at the merge base (a new layer) is accepted.
@@ -43,19 +45,13 @@ export const SPECS = [
   nodeLayer('scrub'),
   nodeLayer('audit'),
   nodeLayer('policy'),
-  {
-    id: 'node:COMMAND_RULES_VERSION',
-    lang: 'node',
-    constName: 'COMMAND_RULES_VERSION',
-    versionFile: NODE + 'lib/destructive.js',
-    files: [NODE + 'lib/destructive.js'],
-  },
+  nodeLayer('command'),
   {
     id: 'py:RULES_VERSION',
     lang: 'py',
     constName: 'RULES_VERSION',
     versionFile: PY + 'rules.py',
-    files: [PY + 'rules.py'],
+    files: [PY + 'rules.py', PY + '_rules_credentials.py'],
   },
   {
     id: 'py:COMMAND_RULES_VERSION',
@@ -82,9 +78,10 @@ export function extractVersion(text, spec) {
 }
 
 // head and base map a spec id to the version string (null or undefined when absent).
+// tip is the same map for the base branch as it is now; leave it out when the merge base is its tip.
 // changedFiles lists the files that differ between the merge base and HEAD.
 // Returns a list of messages; empty means the check passed.
-export function checkVersions({ specs = SPECS, head, base, changedFiles, parity = PARITY }) {
+export function checkVersions({ specs = SPECS, head, base, tip = {}, changedFiles, parity = PARITY }) {
   const changed = new Set(changedFiles);
   const problems = [];
   for (const spec of specs) {
@@ -102,6 +99,11 @@ export function checkVersions({ specs = SPECS, head, base, changedFiles, parity 
       const touched = spec.files.filter((f) => changed.has(f));
       if (touched.length) {
         problems.push(`${touched.join(', ')} changed but ${spec.constName} in ${spec.versionFile} is still ${h}: bump it`);
+      }
+    } else {
+      const now = tip[spec.id];
+      if (typeof now === 'string' && VERSION_FORMAT.test(now) && compareVersions(now, b) > 0 && compareVersions(h, now) <= 0 && spec.files.some((f) => changed.has(f))) {
+        problems.push(`${spec.constName} in ${spec.versionFile} is ${h}, but the base branch is already at ${now}: run node .github/scripts/renumber-rule-versions.mjs <base-ref> --write`);
       }
     }
   }
@@ -146,6 +148,7 @@ export function main(argv) {
   }
   const head = {};
   const base = {};
+  const tip = {};
   for (const spec of SPECS) {
     let text = null;
     try {
@@ -155,9 +158,10 @@ export function main(argv) {
     }
     head[spec.id] = extractVersion(text, spec);
     base[spec.id] = extractVersion(gitShow(mergeBase, spec.versionFile), spec);
+    tip[spec.id] = extractVersion(gitShow(baseRef, spec.versionFile), spec);
   }
   const changedFiles = git(['diff', '--name-only', '--no-renames', mergeBase]).split('\n').filter(Boolean);
-  const problems = checkVersions({ head, base, changedFiles });
+  const problems = checkVersions({ head, base, tip, changedFiles });
   if (problems.length) {
     console.error(`Rule version check failed (compared with ${baseRef} at ${mergeBase.slice(0, 10)}):`);
     for (const p of problems) console.error(`  - ${p}`);

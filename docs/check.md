@@ -12,6 +12,9 @@ On this page:
 
 - [What it does](#what-it-does)
 - [What you will see](#what-you-will-see)
+- [Machine-readable output](#machine-readable-output)
+- [Agent versions](#agent-versions)
+- [List every installed hook](#list-every-installed-hook)
 - [What each NOT protected line means](#what-each-not-protected-line-means)
 - [Reading the Active Engine line](#reading-the-active-engine-line)
 - [If something fails](#if-something-fails)
@@ -32,7 +35,7 @@ zn-gate makes a temporary folder with two files: a `.env` file that holds a fake
 
 ## What check writes to the decision log
 
-The test requests go through the real zn hooks, so they are recorded like any other decision. For each agent whose hook runs, the blocked request for the fake `.env` file is added to your local decision log (`evidence.jsonl` in the `.zn` folder, or in the folder `ZN_HOME` names). The request for the ordinary file is allowed and is not logged. There are eight supported agents, so one `zn-gate check` can add up to eight records, one per agent whose hook ran. They show the agent, the `read` tool and the verdict `block`.
+The test requests go through the real zn hooks, so they are recorded like any other decision. For each agent whose hook runs, the blocked request for the fake `.env` file is added to your local decision log (`evidence.jsonl` in the `.zn` folder, or in the folder `ZN_HOME` names). The request for the ordinary file is allowed and is not logged. There are eight agents with hooks (six supported, two experimental), so one `zn-gate check` can add up to eight records, one per agent whose hook ran. They show the agent, the `read` tool and the verdict `block`.
 
 - **They stay on your machine.** Like the rest of the log, they are never sent anywhere.
 - **They look like real blocks.** zn does not mark them as test records, and the preview in the record holds only the event and the tool, not the folder or the fake key. You can tell them apart by their time: they are written within a few seconds of each other, at the moment you ran the check.
@@ -73,7 +76,7 @@ Your agent cannot read secret files such as .env through these tools. Nothing wa
 
 For the full explanation of each line, read the list above and the rest of this page.
 
-`zn-gate check` exits with 0 only when every agent that is set up for your user is protected.
+`zn-gate check` exits with 0 only when every agent that is set up for your user is protected. If no supported coding agent is installed, it says so and exits with `1`: see [No coding agent installed](exit-codes.md#no-coding-agent-installed).
 
 ## Machine-readable output
 
@@ -105,18 +108,20 @@ zn-gate check --json
   ],
   "warnings": [],
   "project_rules_errors": [],
+  "settings_file_errors": [],
   "test_folder_removed": true
 }
 ```
 
 - `schema`: the version of this format. It changes only when a field is removed or changes meaning.
 - `zn_gate_version`, `node_version`: the versions that ran the check.
-- `exit_code`: `0` when at least one agent is set up and every agent that is set up is protected, `1` otherwise (also when a project rules file has errors). The process exits with this value.
+- `exit_code`: `0` when at least one agent is set up and every agent that is set up is protected, `1` otherwise (also when a project rules file has errors, or when your `~/.zn/config.json` exists but cannot be used). The process exits with this value.
 - `protected`: `true` when `exit_code` is `0`.
 - `agents`: one entry per supported agent, with `id`, `name`, and `state`: `protected`, `not-protected`, `not-set-up`, `project-only` (set up for one project only) or `not-found` (the agent is not on this machine).
 - Per agent: `protected` (`true` only for the `protected` state), `reason` (why it is not protected, or empty), `fix` (what to run, or empty), `message` (what the agent is told when it tries to read the fake key, only when protected), `notes` and `checked`.
 - `warnings`: the same warnings the text form prints, for example about an old Node.js.
 - `project_rules_errors`: errors in the project rules file, if any.
+- `settings_file_errors`: your `~/.zn/config.json` (or the one `ZN_HOME` names) when it exists but is broken, empty, not a JSON object or not readable. Empty when there is no such file or it is fine.
 - `test_folder_removed`: whether the temporary test folder was deleted.
 
 ## Agent versions
@@ -340,7 +345,7 @@ A line that starts with `X` and says **NOT protected** gives one reason and one 
   its hook cannot start: Antigravity runs the command without a shell, split on spaces, so this one (<command>) is cut in the wrong place and never runs
   ```
 
-  Antigravity starts a hook by splitting the command on spaces, with no shell and no quotes, so a launcher path with a space in it (for example under `/Users/Jose Perez`) never starts. `zn hooks install antigravity` now refuses to write such a command. Choose a folder whose path has no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; the fix line says the same: if the path of your home folder has a space, choose a folder with no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; otherwise install zn-gate again and run `zn hooks install antigravity`.
+  Antigravity starts a hook by splitting the command on spaces, with no shell and no quotes, so a launcher path with a space in it (for example under `/Users/Example User`) never starts. `zn hooks install antigravity` now refuses to write such a command. Choose a folder whose path has no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; the fix line says the same: if the path of your home folder has a space, choose a folder with no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; otherwise install zn-gate again and run `zn hooks install antigravity`.
 
 - **The hook calls `zn`, and `zn` is not installed.**
 
@@ -472,6 +477,8 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
   <file> runs only the hooks in its managed settings (allowManagedHooksOnly), so the zn hooks you install do not run. Claude Code does not show this. Ask your administrator to add zn to the managed settings.
   <file> sets disableAllHooks, so no hooks you install run, zn's included. Remove that setting to turn them on.
   could not read the Claude Code managed settings <file> (<error>), so zn cannot tell whether they turn off its hooks.
+  The project settings <file> set disableAllHooks, so no hooks run in this project, zn's included. Check who added that setting; remove it to turn the hooks on.
+  could not read the project's Claude Code settings <file> (<error>), so zn cannot tell whether they turn off its hooks.
   ```
 
   The first two start with `Your organization's Claude Code policy (<file>)`. The last one means zn-gate found a policy file it could not read. It cannot tell whether that file turns hooks off, so it does not call your agent protected. Fix the file or its permissions, or ask your administrator.
@@ -525,6 +532,15 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
 
   A hook marked `async` in `hooks.json` or `config.toml` runs in the background, so Codex does not wait for its answer and it cannot stop the call.
 
+- **zn cannot read Codex's `config.toml`.**
+
+  ```text
+  zn could not read <file>, so it cannot confirm that Codex runs zn's hooks (protection is not confirmed)
+  fix or remove that file so it is valid TOML that zn can read (or, if it is a folder or unreadable, make it a readable file), then run `zn-gate check` again
+  ```
+
+  The file is there but is not valid TOML 1.0, or it cannot be read. zn cannot tell whether it switches a hook off or runs it in the background, so it does not report Codex as protected until the file is fixed. A missing file is normal and is not reported.
+
 - **The hook is switched off.**
 
   ```text
@@ -553,7 +569,7 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
   run `zn hooks install zcode` in your own terminal (it turns the hooks back on), then run `zn-gate check` again
   ```
 
-  ZCode runs no hook from `~/.zcode/cli/config.json` unless `hooks.enabled` is `true`, and it is off by default. The hooks of a ZCode plugin keep running when it is off, but zn's are not a plugin. Start a new ZCode session after the fix: a running session keeps the hooks it started with.
+  ZCode runs no hook from `~/.zcode/cli/config.json` unless `hooks.enabled` is `true`, and ZCode's documentation does not say which value is the default. The hooks of a ZCode plugin keep running when it is off, but zn's are not a plugin. Start a new ZCode session after the fix: a running session keeps the hooks it started with.
 
 - **The zn-gate ZCode plugin is turned off, and nothing else of zn runs.**
 

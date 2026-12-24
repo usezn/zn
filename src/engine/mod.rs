@@ -12,6 +12,8 @@ pub mod neural;
 pub mod policy_file;
 pub mod reputation;
 pub mod rules;
+#[cfg(test)]
+mod rules_bypass_matrix_tests;
 pub mod signing;
 pub mod sync;
 pub mod vision;
@@ -182,11 +184,25 @@ pub struct ZnEngine {
     verifier: signing::PolicyVerifier,
     /// Shared state store for policies
     state_store: Arc<DashMap<String, String>>,
+    /// Serializes every "is this the last policy" check with the removal that follows it, for the
+    /// delete endpoint and the folder watcher alike. Without it two removals can both see two
+    /// loaded policies and leave none.
+    removal_lock: std::sync::Mutex<()>,
+    /// Test only: how many removals of the last policy were refused.
+    #[cfg(test)]
+    pub(crate) kept_last_refusals: std::sync::atomic::AtomicUsize,
 }
 
 impl ZnEngine {
     /// Create a new ZnEngine with the given configuration
-    pub fn new(config: ZnEngineConfig) -> Result<Self> {
+    pub fn new(mut config: ZnEngineConfig) -> Result<Self> {
+        // A blank entry (ZN_POLICY_HASHES="" gives [""]) means "not set", not a hash that matches nothing.
+        config.allowed_hashes = config
+            .allowed_hashes
+            .iter()
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty())
+            .collect();
         let mut wasm_config = Config::new();
         wasm_config.consume_fuel(true);
         wasm_config.epoch_interruption(true);
@@ -328,6 +344,9 @@ impl ZnEngine {
             policies: DashMap::new(),
             verifier,
             state_store,
+            removal_lock: std::sync::Mutex::new(()),
+            #[cfg(test)]
+            kept_last_refusals: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -424,25 +443,56 @@ impl ZnEngine {
         Ok(())
     }
 
+    /// True when the settings ask for policy enforcement: a signing key, or a list of allowed policy
+    /// hashes. In that case a gateway without its policies must not run (or must block), because an
+    /// empty policy set would allow everything the operator asked to have checked.
+    pub fn policy_enforcement_configured(&self) -> bool {
+        self.config.signing_public_key.is_some() || !self.config.allowed_hashes.is_empty()
+    }
+
     /// Registered policy count
     pub fn policy_count(&self) -> usize {
         self.policies.len()
     }
 
-    /// Load all policies from a directory
+    /// Load all policies from a directory.
+    ///
+    /// Every policy file that can be loaded is registered. When policy enforcement is configured
+    /// (a signing key or allowed hashes), this returns an error if any policy file failed to load or if
+    /// no policy loaded at all, so the caller can refuse to start. Without enforcement a bad file is
+    /// only logged, and an empty folder is a valid setup.
     pub fn load_all_policies(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir = dir.as_ref();
         if !dir.exists() {
             std::fs::create_dir_all(dir)?;
         }
 
+        let mut failed: Vec<String> = Vec::new();
         for entry in walkdir::WalkDir::new(dir).max_depth(1) {
             let entry = entry?;
             let path = entry.path();
             if path.extension().is_some_and(|ext| ext == "wasm") {
                 if let Err(e) = self.register_policy_from_file(path) {
                     error!("Failed to load policy {:?}: {}", path, e);
+                    let file = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    failed.push(format!("{file} ({e})"));
                 }
+            }
+        }
+        if self.policy_enforcement_configured() {
+            if !failed.is_empty() {
+                return Err(anyhow!(
+                    "policy enforcement is configured (a signing key or allowed policy hashes), but these policy files did not load: {}",
+                    failed.join("; ")
+                ));
+            }
+            if self.policies.is_empty() {
+                return Err(anyhow!(
+                    "policy enforcement is configured (a signing key or allowed policy hashes), but no policy was loaded from the policy folder"
+                ));
             }
         }
         Ok(())
@@ -453,6 +503,60 @@ impl ZnEngine {
         if self.policies.remove(name).is_some() {
             info!("Unregistered policy: {}", name);
         }
+    }
+
+    /// True when removing `name` would leave no policy while enforcement is configured: the hot reload and
+    /// the delete endpoint must never swap to an empty set.
+    pub fn is_protected_last_policy(&self, name: &str) -> bool {
+        self.policy_enforcement_configured()
+            && self.policies.len() == 1
+            && self.policies.contains_key(name)
+    }
+
+    /// Unregister a policy by name, unless that would leave no policy while enforcement is configured.
+    /// Returns false (and keeps the policy) in that case: the hot reload must never swap to an empty set.
+    pub fn unregister_policy_unless_last(&self, name: &str) -> bool {
+        self.unregister_policy_unless_last_because(name, "it was removed from the folder")
+    }
+
+    /// Same as `unregister_policy_unless_last`, with the reason that is logged when the policy is kept.
+    pub fn unregister_policy_unless_last_because(&self, name: &str, reason: &str) -> bool {
+        let _guard = self.lock_removals();
+        if self.is_protected_last_policy(name) {
+            error!(
+                "Policy '{}' should be unloaded because {}, but it is the last one and policy enforcement is configured: keeping the loaded policy",
+                name, reason
+            );
+            #[cfg(test)]
+            self.kept_last_refusals
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return false;
+        }
+        self.unregister_policy(name);
+        true
+    }
+
+    fn lock_removals(&self) -> std::sync::MutexGuard<'_, ()> {
+        // The guard protects no data, so a poisoned lock is still safe to take.
+        self.removal_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Delete a policy for the delete endpoint: refuse when it is the last loaded policy and
+    /// enforcement is configured (the file is not touched), otherwise remove its file and unregister
+    /// it. The check, the file removal and the unregister run under the same lock as the watcher's
+    /// removals, so two removals can never both pass the check. If the file cannot be removed the
+    /// policy stays loaded and the error is returned. Ok(None) means refused; Ok(Some(existed)) means
+    /// the policy is gone, with whether a file was removed.
+    pub fn delete_policy_guarded(&self, dir: impl AsRef<Path>, name: &str) -> Result<Option<bool>> {
+        let _guard = self.lock_removals();
+        if self.is_protected_last_policy(name) {
+            return Ok(None);
+        }
+        let removed = remove_policy_file(dir, name)?;
+        self.unregister_policy(name);
+        Ok(Some(removed))
     }
 
     /// Get a policy by name
@@ -482,7 +586,15 @@ impl ZnEngine {
         agent_id: Option<String>,
     ) -> Result<bool> {
         if self.policies.is_empty() {
-            // No policies = allow (default behavior)
+            if self.policy_enforcement_configured() {
+                // Enforcement was asked for (signing key or allowed hashes) but nothing is loaded:
+                // an error, which the caller turns into a block, never an allow.
+                return Err(anyhow!(
+                    "no policy is loaded, but policy enforcement is configured"
+                ));
+            }
+            // Deliberate: with no enforcement configured, a gateway without policies is a valid setup
+            // and allows the call (the other checks still run).
             return Ok(true);
         }
 
@@ -1151,7 +1263,8 @@ mod tests {
             simple_policy("(i32.const 1)"),
         )
         .unwrap();
-        e.load_all_policies(&dir).unwrap();
+        // The hash list is enforcement: the blocked file stops startup, the good one is still registered.
+        assert!(e.load_all_policies(&dir).is_err());
         assert_eq!(e.list_policies(), vec!["good".to_string()]);
 
         let open = engine();

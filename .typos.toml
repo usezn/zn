@@ -2,7 +2,8 @@
 # purpose, and say why on the line above it. typos already skips hashes, hex strings and URLs.
 
 [default]
-extend-ignore-re = []
+# Misspelled setting and rule names quoted as examples of the typos the config checks catch (changelog fragment).
+extend-ignore-re = ["forbidenPaths", "rm_root_hom\\b"]
 
 [default.extend-words]
 # Intentional typo used as test data for the on_block validation (guard.py, its test and a changelog fragment).
@@ -17,3 +18,5 @@ ignora = "ignora"
 deine = "deine"
 # Misspelled secret name used as an example of a typo in a secret name (docs/secrets.md).
 EXMPLE = "EXMPLE"
+# FPR is the false-positive rate, part of the ZN_FPR_MARGIN variable name (docs/rust-core.md).
+FPR = "FPR"

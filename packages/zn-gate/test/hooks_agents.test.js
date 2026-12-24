@@ -9,6 +9,7 @@ process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { expandPs } = require('./helpers/ps_expand');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -87,7 +88,7 @@ test('codex: output with secrets is replaced through block; prompts with secrets
   assert.equal((await run(codex, cx('PostToolUse', { tool_name: 'Bash', tool_input: {}, tool_response: { stdout: 'ok' } }))).output, null);
 });
 
-test('codex: install writes hooks.json (user and project) and uninstall removes only ours', { skip: process.platform === 'win32' }, (t) => {
+test('codex: install writes hooks.json (user and project) and uninstall removes only ours', { skip: process.platform === 'win32' && 'writes POSIX sh hook commands; checked here only on POSIX' }, (t) => {
   const home = tempDir(t, 'zn-cx-');
   const env = { CODEX_HOME: path.join(home, '.codex'), ZN_HOME: path.join(home, '.zn') };
   const file = codex.hooksFile({ env });
@@ -147,7 +148,7 @@ test('cursor: MCP output is tokenized, built-in output cannot be, prompts with s
   assert.deepEqual((await run(cursor, cu('beforeSubmitPrompt', { prompt: 'hello' }))).output, { continue: true });
 });
 
-test('cursor: install writes version 1 hooks.json with our events', { skip: process.platform === 'win32' }, (t) => {
+test('cursor: install writes version 1 hooks.json with our events', { skip: process.platform === 'win32' && 'writes POSIX sh hook commands; checked here only on POSIX' }, (t) => {
   const home = tempDir(t, 'zn-cu-');
   // platform is explicit: on Windows the default is the PowerShell form (below).
   cursor.install({ home, nodePath: '/usr/bin/node', runnerPath: '/x/lib/hooks/runner.js', platform: 'linux' });
@@ -158,7 +159,8 @@ test('cursor: install writes version 1 hooks.json with our events', { skip: proc
   assert.match(data.hooks.beforeReadFile[0].command, /\/\.zn\/hooks\/zn-hook-cursor\.sh' beforeReadFile$/);
   assert.match(fs.readFileSync(path.join(home, '.zn', 'hooks', 'zn-hook-cursor.sh'), 'utf8'), /^ZN_NODE='\/usr\/bin\/node'$/m);
   cursor.uninstall({ home });
-  assert.deepEqual(JSON.parse(fs.readFileSync(cursor.hooksFile({ home }), 'utf8')).hooks, {});
+  // The install created the file and nothing else is in it: the uninstall removes it (and the folder it made).
+  assert.equal(fs.existsSync(cursor.hooksFile({ home })), false);
 });
 
 test('cursor: install on Windows wraps the hook command in powershell.exe', (t) => {
@@ -168,11 +170,12 @@ test('cursor: install on Windows wraps the hook command in powershell.exe', (t) 
   for (const ev of ['beforeReadFile', 'beforeMCPExecution']) {
     const command = data.hooks[ev][0].command;
     assert.match(command, /^C:\/Windows\/System32\/WindowsPowerShell\/v1\.0\/powershell\.exe -NoProfile -NonInteractive -EncodedCommand /);
-    const script = require('../lib/shell-quote').windowsCommandScript(command);
+    const script = expandPs(require('../lib/shell-quote').windowsCommandScript(command));
     assert.ok(script.includes("& '/usr/bin/node' '/x/lib/hooks/runner.js' cursor"), script);
   }
   cursor.uninstall({ home, platform: 'win32' });
-  assert.deepEqual(JSON.parse(fs.readFileSync(cursor.hooksFile({ home }), 'utf8')).hooks, {});
+  // The install created the file and nothing else is in it: the uninstall removes it (and the folder it made).
+  assert.equal(fs.existsSync(cursor.hooksFile({ home })), false);
 });
 
 const FAKE_AWS_KEY = 'AKIA' + 'Z'.repeat(16); // built at runtime, never a literal
@@ -227,7 +230,7 @@ test('cursor: a __ZN_ marker goes to no server but zn\'s own "secrets" server', 
   const command = fakeZnSecretsCommand(t);
   const other = await run(cursor, cu('beforeMCPExecution', { cwd: dir, tool_name: 'query', mcp_server_name: 'postgres', tool_input: { password: '__ZN_DB_PASSWORD__' } }));
   assert.equal(other.output.permission, 'deny');
-  assert.match(other.output.user_message, /secrets_http_request/);
+  assert.match(other.output.user_message, /secret marker.*MCP server postgres/);
   const own = await run(cursor, cu('beforeMCPExecution', { cwd: dir, tool_name: 'secrets_http_request', mcp_server_name: 'secrets', command, tool_input: { url: 'https://api.example.com', token: '__ZN_DB_PASSWORD__' } }));
   assert.equal(own.output, null);
   // Our server still gets the credential check: markers are its job, raw values are not.
@@ -252,16 +255,16 @@ test('cursor: a "secrets" server is ours only when it is zn\'s own install', asy
   assert.equal(nameOnly.output.permission, 'deny');
 });
 
-test('cursor: MCP calls from OpenCode are allowed without the engine or the vault; Claude Code checks them', async (t) => {
+test('claude-code and opencode: MCP calls are checked before they run, so a throwing engine denies both', async (t) => {
   const dir = tmpProject(t);
-  // An engine that throws: any scan or prepare would make the call fail closed (deny).
+  // An engine that throws: any scan or prepare makes the call fail closed (deny).
   const boom = { scan() { throw new Error('engine used'); }, async prepare() { throw new Error('engine used'); } };
   const claudeCode = getAdapter('claude-code');
-  // Claude Code's PreToolUse hook checks MCP arguments (it did not before), so the engine is used.
   const cc = await run(claudeCode, cx('PreToolUse', { cwd: dir, tool_name: 'mcp__github__get_issue', tool_input: { number: 1 } }), { engine: boom });
   assert.equal(cc.decision.decision, 'deny');
+  // OpenCode used to skip the check (its MCP calls carried no arguments); now it uses the engine as well.
   const oc = await run(opencode, { hook: 'tool.execute.before', tool: 'github_get_file', cwd: dir, args: { path: 'README.md' } }, { engine: boom });
-  assert.equal(oc.decision.decision, 'allow');
+  assert.equal(oc.decision.decision, 'deny');
 });
 
 test('cursor: benign MCP calls get no answer; large arguments are scanned in full, up to 1 MB', async (t) => {
@@ -421,7 +424,8 @@ test('opencode plugin: sends only the name of the shell, not its path', () => {
 test('opencode project plugin: zn runs with only the absolute PATH entries, and cmd.exe does not look in the project directory first', () => {
   const src = require('../lib/agents/opencode').pluginSource({ scope: 'project' });
   const call = src.match(/spawn\(NODE,[^\n]*\)/)[0];
-  assert.match(call, /env: hookEnv\(projectEnv\(\)\)/);
+  assert.match(call, /env: childEnv/);
+  assert.match(src, /const childEnv = hookEnv\(projectEnv\(event\.cwd\)\);/);
   assert.match(src, /if \(win\) env\.NoDefaultCurrentDirectoryInExePath = "1";/);
   const user = require('../lib/agents/opencode').pluginSource({ scope: 'user', nodePath: '/usr/bin/node', runnerPath: '/opt/zn/lib/hooks/runner.js' });
   assert.match(user.match(/spawn\(NODE,[^\n]*\)/)[0], /shell: false/);

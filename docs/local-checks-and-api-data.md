@@ -7,7 +7,7 @@ zn-gate runs its checks on your computer. Two optional features send text to the
 - **The checks run on your computer.** Prompts, tool output, tool-call arguments, tool descriptions, shell commands and file contents are checked locally. None of these checks sends them anywhere. The only exception is the opt-in cloud check of tool output, below.
 - **One optional path sends text.** The cloud check for `analyze_prompt` and `zn-gate analyze` sends the prompt text to `api.usezn.com`, after zn-gate has removed the secrets it detects. It is off unless you turn it on.
 - **A second optional path sends a sample of tool output.** In Claude Code, after `zn-gate connect` and only if you also set `{"hooks": {"cloudCheckToolOutput": true}}` in your own `~/.zn/config.json`, a capped sample of web, MCP and shell results goes to `api.usezn.com`. It is off by default, also when you are connected. See [Other connections](#other-connections-and-what-they-send).
-- **A few other connections exist, all off by default or started by you:** the cloud key check in `zn-gate connect`, the optional usage statistics sharing, the optional zn Team upload, and two outbound features that go only to hosts you allow. They are listed in [Other connections](#other-connections-and-what-they-send).
+- **A few other connections exist, all off by default or started by you:** the cloud key check in `zn-gate connect`, the optional usage statistics sharing, the optional zn Team upload and status report, and two outbound features that go only to hosts you allow. They are listed in [Other connections](#other-connections-and-what-they-send).
 
 ## Checks that run locally
 
@@ -18,7 +18,7 @@ zn-gate runs its checks on your computer. Two optional features send text to the
 | Tool-result check (`check_tool_result`) | After a tool runs, before the model sees the output | Yes | This check sends nothing. A sample of the output is sent only by the opt-in cloud check of tool output in Claude Code (see [Other connections](#other-connections-and-what-they-send)). |
 | Command and request check (Bash, PowerShell, WebFetch and MCP calls) | Before the agent runs a command that makes a network request | Yes, it asks | [Network requests that carry personal data](egress-check.md) |
 | Destructive commands | Before the agent runs a shell command | Two rules are on | [Destructive commands](destructive-commands.md) |
-| Package names | Before the agent installs a package | Off | [Packages your agent installs](package-install-check.md). Its offline mode does not use the network. Its online mode looks up the package name at the public registries (see below). |
+| Package names | Before the agent installs a package | Off | [Packages your agent installs](package-install-check.md). Its offline mode does not use the network. Its online mode looks up the package name at the public registries ([see below](#other-connections-and-what-they-send)). |
 | Secret vault and markers | When a secret is used | Yes, local | [Keep secrets out of your agent](secrets.md) |
 | MCP shield and tool pins | When an MCP server is used | Yes, local | [Protect MCP servers](shield.md) |
 
@@ -31,7 +31,7 @@ The cloud check runs only when all of these are true:
 1. The text is checked by `analyze_prompt` or by `zn-gate analyze`. No other check calls it: tool-call arguments and tool descriptions never reach it. Tool output reaches the service only through the separate opt-in path described in [Other connections](#other-connections-and-what-they-send).
 2. The local rules did not already block the text. A text the local rules block is never sent.
 3. The cloud check is on. It is on when you set `ZN_CLOUD=1` together with an API key (`ZN_API_KEY` or `--key`), or when you have run `zn-gate connect` and the saved key can be read. An API key alone does nothing.
-4. The local-only override is not set. `ZN_LOCAL_ONLY=true` or `--local-only` turns the cloud check off, even when `ZN_CLOUD=1` is set or zn-gate is connected.
+4. [Local-only mode](glossary.md) is off. `ZN_LOCAL_ONLY=true` or `--local-only` turns the cloud check off, even when `ZN_CLOUD=1` is set or zn-gate is connected.
 
 If the cloud call fails (no connection, a timeout, an error from the service, or a saved key that cannot be read), the local rules decide alone and the result says `fallback: true`. The wait is 4 seconds, or 12 seconds for a long text in the default windows mode. The check does not fail closed: a prompt the local rules allow goes through. One exception: if the service answers with a verdict that is neither allow nor block, the text is blocked (rule `cloud:unknown-verdict`).
 
@@ -109,7 +109,7 @@ The cloud check receives only what is listed under [What the request contains](#
 | `zn-gate disconnect` | Only when you run it yourself | The key only, to `api.usezn.com`, to revoke it. This happens only if you say yes at the prompt, or pass `--revoke`. `--no-revoke` makes no call. |
 | Cloud check of tool output (Claude Code hook) | Off by default, also after `zn-gate connect`. Only if you ran `zn-gate connect` and also added `{"hooks": {"cloudCheckToolOutput": true}}` to your own `~/.zn/config.json`. Environment variables and project settings cannot turn it on. | A sample of each web fetch, MCP tool or shell command result, at most 16 KiB (the first 12 KiB and the last 4 KiB), to `api.usezn.com`, with the saved key. Secrets zn-gate detects and email addresses, phone numbers, IBANs, card numbers and national ID numbers are replaced first; IP addresses, names, postal addresses, usernames and secrets it does not recognize are sent as written. A result the local check already flagged is not sent, and `Read` results are never sent. Remove the setting, or set it to `false`, to turn it off. See [Connect to the zn API](connect.md). |
 | `zn-gate stats share on` | Off by default. Once on, each `zn-gate stats` run | One report per complete day (at most the last 3 days) to `api.usezn.com`: a random installation id, the day, the zn-gate, OS and Node.js versions, the agent and part of zn-gate used most, and the number of secrets found per built-in type. Never values, prompts, variable or secret names, paths, hosts or emails. `zn-gate stats share show` shows the report first. |
-| zn Team (`zn team join`) | Only on a machine you join to an organization | The audit log metadata. See [zn Team](team.md). |
+| zn Team (`zn team join`) | Only on a machine you join to an organization | The audit log metadata, and a status report you accept when you join: the zn-gate version, the OS family, the policy version and state, and whether each agent's hooks are ok, stale or broken. No paths, host names or user names. See [zn Team](team.md#what-is-sent). |
 | Online package check | Only in online mode, which is off by default | The package name only, to `registry.npmjs.org` or `pypi.org`. See [Packages your agent installs](package-install-check.md). |
 | `zn-gate scan --package NAME` | Only when you run it yourself | Downloads that package from the npm registry (`registry.npmjs.org`, or the address in `ZN_NPM_REGISTRY`) to scan it. Nothing from your machine is uploaded. |
 | `zn-gate init` | Only when you run it yourself, and only for the steps you confirm | If you say yes to installing zn-gate for your user, it runs `npm install -g zn-gate`, which downloads the package from the npm registry. |
@@ -120,7 +120,7 @@ The cloud check receives only what is listed under [What the request contains](#
 The default is local. To keep it that way:
 
 1. **Do not set `ZN_CLOUD=1`**, and do not run `zn-gate connect`. `ZN_API_KEY` alone enables nothing.
-2. **To force local-only use**, set `ZN_LOCAL_ONLY=true` or pass `--local-only`. This overrides `ZN_CLOUD=1` and a connected key.
+2. **To turn on local-only mode**, set `ZN_LOCAL_ONLY=true` or pass `--local-only`. This overrides `ZN_CLOUD=1` and a connected key.
 3. **Check the state** with `npx -y zn-gate status`. It shows the active detection engine and whether the optional cloud check is on.
 4. **Keep usage statistics sharing off.** Check it with `npx -y zn-gate stats share status`.
 5. **Do not join a zn Team organization** unless your organization asks you to.
@@ -145,6 +145,7 @@ These checks read the text they are given. They do not see everything an agent d
 ## See also
 
 - [Architecture](architecture.md): the three checks and the local engine
+- [API data handling](api-data-handling.md): what the API keeps from each request, for how long, and how to delete it
 - [Turn on the optional cloud check](connect.md)
 - [Example: the cloud check settings](examples/cloud-check-settings.md)
 - [Example: running offline and with the cloud check off](examples/offline-and-local-only.md)

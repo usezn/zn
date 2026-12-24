@@ -7,6 +7,7 @@ process.env.ZN_STATS = 'off';
 // starts itself is fixed to the system folder as well.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { expandPs } = require('./helpers/ps_expand');
 const launcher = require('../lib/agents/launcher');
 const confirm = require('../lib/vault/confirm');
 const exe = require('../lib/exe');
@@ -114,16 +115,19 @@ test('every PowerShell script zn runs is free of cmdlets and aliases', () => {
   }
 });
 
-test('the hook scripts, the ZCode launcher included, find zn and node with .NET (zf), not with Get-Command', () => {
+test('the user hook launchers look up no program on the PATH and use no cmdlet: node and the runner start by absolute path', () => {
   for (const opts of [{}, { deadlineS: 5 }]) {
-    const s = launcher.windowsScript('codex', 'PreToolUse', 'C:/node/node.exe', 'C:/z/runner.js', opts);
-    assert.match(s, /function zf\(\$x\)/);
+    const s = expandPs(launcher.windowsScript('codex', 'PreToolUse', 'C:/node/node.exe', 'C:/z/runner.js', opts));
+    assert.doesNotMatch(s, /function zf\(/, 'no PATH lookup function');
+    assert.doesNotMatch(s, /'zn\.cmd'/, 'zn.cmd is not searched for on the PATH');
     assert.match(s, /\[System\.IO\.File\]::Exists\('C:\/node\/node\.exe'\)/);
+    assert.match(s, /\[System\.IO\.File\]::Exists\('C:\/z\/runner\.js'\)/);
     assert.doesNotMatch(s, /Get-Command|Test-Path|New-Object|Start-Process|Wait-Process|Stop-Process/);
     if (opts.deadlineS) assert.match(s, /\[System\.Diagnostics\.ProcessStartInfo\]::new\(\$f, \$a\)/);
   }
   const s = launcher.windowsScript('cursor', 'beforeShellExecution', 'C:/node/node.exe', 'C:/z/runner.js');
-  assert.match(s, /& \(zf 'zn\.cmd'\) hook cursor/);
+  assert.doesNotMatch(s, /function zf\(/, 'no PATH lookup function');
+  assert.doesNotMatch(s, /'zn\.cmd'/, 'zn.cmd is not searched for on the PATH');
   const cmd = launcher.windowsScriptCommand(s);
   assert.equal(windowsCommandScript(cmd), s);
   const parsed = require('../lib/check')._internal.parseCommand(cmd, 'cursor');
@@ -199,7 +203,7 @@ function plantUtilityModule(t) {
   return marker;
 }
 
-test('real Windows: a module planted in the user Documents folder does not change the ACL checks, the hook script, the ZCode launcher or the vault ACL read', { skip: !realOn }, (t) => {
+test('real Windows: a module planted in the user Documents folder does not change the ACL checks, the hook script, the ZCode launcher or the vault ACL read', { skip: !realOn && 'needs real Windows and ZN_WIN_REAL_CHAIN=1 set' }, (t) => {
   const marker = plantUtilityModule(t);
   const ps = exe.systemPowerShell();
   const root = path.win32.dirname(path.win32.dirname(path.win32.dirname(path.win32.dirname(ps))));

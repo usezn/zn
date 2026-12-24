@@ -65,3 +65,11 @@ test('nested or non-string text parts are ignored', () => {
   assert.deepEqual(pre('write', { filePath: 'a.txt', content: '' }).input.texts, [{ key: ['content'], value: '' }]);
   assert.deepEqual(pre('write', { filePath: 'a.txt' }).input.texts, []);
 });
+
+test('apply_patch and its patch alias expose patchText as a text part', () => {
+  const body = '*** Begin Patch\n*** Add File: example.txt\n+hello\n*** End Patch';
+  for (const tool of ['apply_patch', 'patch']) {
+    assert.deepEqual(pre(tool, { patchText: body }).input.texts, [{ key: ['patchText'], value: body }], tool);
+    assert.deepEqual(pre(tool, { patchText: { parts: [{ text: body }] } }).input.texts, [], tool);
+  }
+});

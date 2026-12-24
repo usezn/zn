@@ -152,6 +152,28 @@ test('manifest: an ordinary call with an edited vault file is blocked although i
   assert.equal(r.stdout, '');
 });
 
+// These calls do not load the edited file: the runner only compares it with the list (checkPackageFiles in lib/hooks/runner.js).
+test('manifest: an edited file that only other calls load still stops an ordinary command and an ordinary result', { skip: !posix && 'a Windows install has no sh launcher (its PowerShell hook is covered by the windows tests)' }, (t) => {
+  const { LATE_FILES, RULE_FILES } = require('../lib/hooks/runner');
+  const s = realPackage(t);
+  const env = { PATH: process.env.PATH, HOME: s.home, ZN_HOME: s.env.ZN_HOME };
+  const result = JSON.stringify({ session_id: 's1', cwd: s.home, tool_use_id: 't1', hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { stdout: 'ok', stderr: '', interrupted: false, isImage: false } });
+  const post = () => spawnSync('/bin/sh', [s.file, 'PostToolUse'], { input: result, encoding: 'utf8', env });
+  assert.equal(s.run().status, 0);
+  assert.equal(post().stdout, '');
+  for (const rel of [...LATE_FILES, ...RULE_FILES]) {
+    const file = s.p('lib/' + rel);
+    const intact = fs.readFileSync(file);
+    fs.appendFileSync(file, '// edited\n');
+    const pre = s.run();
+    assert.equal(pre.status, 2, rel + pre.stdout + pre.stderr);
+    assert.match(pre.stderr, CHANGED, rel);
+    assert.match(post().stdout, CHANGED, rel);
+    fs.writeFileSync(file, intact);
+  }
+  assert.equal(s.run().status, 0);
+});
+
 test('manifest: a deleted module the runner needs blocks the hook', { skip: !posix && 'a Windows install has no sh launcher (its PowerShell hook is covered by the windows tests)' }, (t) => {
   const s = realPackage(t);
   fs.rmSync(s.p('lib/hooks/policy.js'));

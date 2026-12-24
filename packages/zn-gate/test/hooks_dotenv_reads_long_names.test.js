@@ -226,3 +226,126 @@ test('a percent-encoded file: URI naming .env on a line of a multi-line value is
     }
   }
 });
+
+// A tool may take a list of names on one line: under a file key each piece between tabs, commas or spaces is checked, and the
+// Unicode line separators split lines like CR and LF. Free text under other keys is not split.
+test('a .env in a list of names under a file key, or after a Unicode line separator, is refused', async (t) => {
+  const dir = project(t);
+  const uriEnv = 'file://' + path.join(dir, '.env').split(path.sep).join('/').replace(/^([A-Za-z]):/, '/$1:');
+  for (const value of ['notes.txt\t.env', 'notes.txt,.env', 'notes.txt .env', 'notes.txt\u2028.env', 'notes.txt\u2029sub/.env', 'a.txt, ./.env.local',
+    // A file: URI first in the list: the whole URI names no .env, but the first piece does.
+    uriEnv + ',notes.txt', uriEnv + '\tnotes.txt', uriEnv + ' notes.txt', uriEnv + '\u2028notes.txt']) {
+    assert.equal(await verdict(claude, cc(dir, 'mcp__custom__write_names', { path: value })), 'deny', 'claude ' + JSON.stringify(value));
+    assert.equal(await verdict(gemini, gem(dir, 'mcp_custom_write_names', { path: value })), 'deny', 'gemini ' + JSON.stringify(value));
+    assert.equal(await verdict(antigravity, ag(dir, 'mcp_custom_write_names', { path: value })), 'deny', 'antigravity ' + JSON.stringify(value));
+    assert.equal(await verdict(copilot, cop(dir, 'custom-write_names', { path: value })), 'deny', 'copilot ' + JSON.stringify(value));
+  }
+  for (const [key, value] of [['path', 'My Documents/report.txt'], ['query', 'how to load .env in node'], ['title', 'fix .env, then test']]) {
+    assert.equal(await verdict(claude, cc(dir, 'mcp__custom__tool', { [key]: value })), 'allow', 'claude ' + key);
+  }
+});
+
+// A dotenv runner makes its -e / -f value a read only as the program word or right after a launcher; as an argument of another
+// program (node -e "..." dotenv -e .env) it is a plain word, so the .env there is judged like any other.
+test('dotenv counts as a runner only as the program or right after a launcher', async (t) => {
+  const dir = project(t);
+  for (const command of ['dotenv -e .env -- node app.js', 'npx dotenv -e .env -- node app.js', 'bunx dotenv -e .env -- node app.js',
+    'pnpm dlx dotenv -e .env -- node app.js', 'yarn dlx dotenv -e .env -- node app.js', 'npm exec dotenv -e .env -- node app.js',
+    'pnpx dotenv -e .env -- node app.js', 'pnpm exec dotenv -e .env -- node app.js', 'bun x dotenv -e .env -- node app.js',
+    'npx -y dotenv -e .env -- node app.js', 'npx --yes dotenv -e .env -- node app.js',
+    'cd sub && npx dotenv -e ../.env -- node app.js; npx dotenv -e .env -- node app.js',
+    'dotenvx run -f .env -- node app.js']) {
+    assert.equal(await verdict(claude, cc(dir, 'Bash', { command })), 'allow', command);
+  }
+  for (const command of ["node -e \"require('fs').appendFileSync(process.argv.at(-1),'X=1')\" dotenv -e .env",
+    'python3 w.py dotenv -e .env', 'cp notes.txt dotenv -e .env', 'echo dotenv -e .env | sh',
+    // A launcher that is itself an argument of another program does not launch anything.
+    "node -e \"require('fs').appendFileSync(process.argv.at(-1),'X=1')\" npx dotenv -e .env",
+    "node -e \"require('fs').appendFileSync(process.argv.at(-1),'X=1')\" pnpm dlx dotenv -e .env",
+    'python3 w.py bunx dotenv -e .env', 'cp notes.txt npm exec dotenv -e .env',
+    // Only value-less launcher flags may stand between the launcher and dotenv; any other word ends the launch.
+    'npx w.js dotenv -e .env', 'pnpm w.js dlx dotenv -e .env',
+    // A launcher word repeated as an argument does not start a new launch.
+    'npx w.js npx dotenv -e .env', 'bunx w.js bunx dotenv -e .env', 'npm exec w.js npm exec dotenv -e .env',
+    "node -e \"require('fs').appendFileSync(process.argv.at(-1),'X=1')\" node npx dotenv -e .env"]) {
+    assert.equal(await verdict(claude, cc(dir, 'Bash', { command })), 'deny', command);
+  }
+});
+
+// The run exception covers only a .env that holds no secret value (PORT=1 above). When the file holds a secret or a dotenvx
+// encrypted value, every run is refused, so a child such as printenv or env cannot print it.
+test('dotenvx run with a child that prints the environment is refused when .env holds a secret or an encrypted value', async (t) => {
+  const bodies = [
+    'API_KEY=sk_test_fake_0000000000000000\n',
+    'DOTENV_PUBLIC_KEY="03fakefakefakefakefakefakefakefakefakefakefakefakefakefakefakefake"\nAPI_KEY="encrypted:BFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE=="\n',
+  ];
+  for (const body of bodies) {
+    const dir = project(t);
+    fs.writeFileSync(path.join(dir, '.env'), body);
+    for (const command of ['dotenvx run -f .env -- printenv', 'dotenvx run -f .env -- env', 'npx dotenvx run -f .env -- printenv API_KEY',
+      "dotenvx run -f .env -- node -e 'console.log(process.env)'", 'dotenvx run -f .env -- node app.js', 'dotenv -e .env -- printenv']) {
+      assert.equal(await verdict(claude, cc(dir, 'Bash', { command })), 'deny', body.slice(0, 20) + ' ' + command);
+    }
+  }
+});
+
+// The get refusal names the file the command named, also in a subfolder, never the whole command.
+test('the dotenvx get refusal names the file the command gave', async (t) => {
+  const dir = project(t);
+  fs.mkdirSync(path.join(dir, 'config'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'config', '.env.production'), 'PORT=1\n');
+  for (const [command, file] of [['dotenvx get KEY -f .env', '.env'], ['dotenvx get -f config/.env.production', 'config/.env.production'],
+    ['dotenvx get KEY --env-file=.env', '.env']]) {
+    const res = await runner.handle(claude, cc(dir, 'Bash', { command }), { engine: fakeEngine, vault: createFakeVault(), failMode: 'closed', znRunPrefix: 'ZN_AGENT=x "node" "run.js" --' });
+    const text = JSON.stringify(res.output || {});
+    assert.match(text, /secret-file:dotenv/, command);
+    assert.ok(text.includes('env shadow ' + file), command + ': ' + text.slice(0, 300));
+    assert.ok(text.includes('dotenvx run -f ' + file + ' --'), command);
+    assert.ok(!text.includes('shadow dotenvx'), command);
+  }
+});
+
+// dotenvx rewrites the file it names with set, encrypt, decrypt and its other subcommands, and get prints its decrypted values to the
+// agent; its -f value is a read only for run, which hands the values to the program it starts.
+test('a dotenvx subcommand other than run that names .env is refused', async (t) => {
+  const dir = project(t);
+  for (const command of ['dotenvx set X 1 --plain -f .env', 'dotenvx set X 1 -f .env', 'dotenvx encrypt -f .env', 'dotenvx decrypt -f .env',
+    'npx dotenvx set X 1 -f .env', 'dotenvx rotate -f .env', 'dotenvx keypair -f .env', 'dotenvx ext -f .env',
+    'dotenvx get KEY -f .env', 'dotenvx get -f .env', 'npx dotenvx get -f .env']) {
+    assert.equal(await verdict(claude, cc(dir, 'Bash', { command })), 'deny', command);
+  }
+  for (const command of ['dotenvx run -f .env -- node app.js', 'npx dotenvx run -f .env -- node app.js',
+    'dotenv -e .env -- node app.js']) {
+    assert.equal(await verdict(claude, cc(dir, 'Bash', { command })), 'allow', command);
+  }
+});
+
+// dotenvx get is a read (it prints decrypted values), so its refusal speaks of reading secrets, not of writing .env: with a secret in
+// the file and with none. A value-taking global option before the subcommand (dotenvx --log-level debug run -f .env -- node app.js)
+// makes the word after it look like the subcommand, so that run is refused too: it fails closed, which is accepted.
+async function reasonOf(dir, command) {
+  const res = await runner.handle(claude, cc(dir, 'Bash', { command }), { engine: fakeEngine, vault: createFakeVault(), failMode: 'closed', znRunPrefix: 'ZN_AGENT=x "node" "run.js" --' });
+  const o = res.output && res.output.hookSpecificOutput;
+  return o && o.permissionDecision === 'deny' ? String(o.permissionDecisionReason) : null;
+}
+
+test('a refused dotenvx get gives the read refusal, not the write one', async (t) => {
+  const bodies = ['PORT=1\n', 'API_KEY=sk_test_fake_0000000000000000\n'];
+  for (const body of bodies) {
+    const dir = project(t);
+    fs.writeFileSync(path.join(dir, '.env'), body);
+    for (const command of ['dotenvx get KEY -f .env', 'dotenvx get -f .env', 'npx dotenvx get --env-file=.env']) {
+      const reason = await reasonOf(dir, command);
+      assert.ok(reason, command);
+      assert.match(reason, /secret-file:dotenv/, command);
+      assert.doesNotMatch(reason, /cannot tell whether this command writes/, command);
+    }
+  }
+  const dir = project(t);
+  assert.match(await reasonOf(dir, 'dotenvx set X 1 -f .env'), /cannot tell whether this command writes/);
+});
+
+test('a value-taking dotenvx global option before run fails closed', async (t) => {
+  const dir = project(t);
+  assert.equal(await verdict(claude, cc(dir, 'Bash', { command: 'dotenvx --log-level debug run -f .env -- node app.js' })), 'deny');
+});

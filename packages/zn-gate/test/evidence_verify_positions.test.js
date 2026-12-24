@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const NL = String.fromCharCode(10);
 const path = require('path');
 const os = require('os');
 const { logEvidence, verifyEvidenceLedger } = require('../lib/evidence');
@@ -33,7 +34,7 @@ function changeRecord(file, index) {
 
 test('a missing file is valid and empty', () => {
   const file = path.join(tmpDir(), 'missing.jsonl');
-  assert.deepEqual(verifyEvidenceLedger(file), { valid: true, total: 0, verified: 0, broken_index: null, error: null });
+  assert.deepEqual(verifyEvidenceLedger(file), { valid: true, total: 0, verified: 0, broken_index: null, error: null, tip_record_hash: null });
 });
 
 test('an unreadable path (a directory) is invalid and broken at index 0', () => {
@@ -59,8 +60,10 @@ test('a damaged line in the middle stops verification at that line', () => {
 });
 
 test('a good chain verifies every record', () => {
-  const res = verifyEvidenceLedger(makeLedger());
-  assert.deepEqual(res, { valid: true, total: COUNT, verified: COUNT, broken_index: null, error: null });
+  const file = makeLedger();
+  const res = verifyEvidenceLedger(file);
+  const tip = JSON.parse(fs.readFileSync(file, 'utf8').trim().split(NL).pop()).record_hash;
+  assert.deepEqual(res, { valid: true, total: COUNT, verified: COUNT, broken_index: null, error: null, tip_record_hash: tip });
 });
 
 for (const [name, index] of [['first', 0], ['middle', 2], ['last', COUNT - 1]]) {

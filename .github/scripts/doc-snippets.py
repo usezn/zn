@@ -10,7 +10,8 @@ A block runs only when the line above its opening fence (blank lines allowed in 
     <!-- snippet-test -->
 
 An HTML comment renders as nothing on GitHub and npm. Supported languages: javascript (js), python (py) and
-bash (sh). Scanned files: README.md, packages/*/README.md and docs/*.md. A marker with no fence after it, or
+bash (sh). Scanned files: every git-tracked Markdown file except CHANGELOG.md and changelog.d/ (release history,
+which quotes old commands). Untracked and ignored files are never scanned. A marker with no fence after it, or
 on a block of another language, is an error, so a marker cannot silently stop working.
 
 How a block runs: in a fresh directory, with an empty environment (no API key, no cloud credential, a
@@ -27,21 +28,51 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MARKER = re.compile(r"^\s*<!--\s*snippet-test\s*-->\s*$")
 FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*([\w+-]*)")
+QUOTE = re.compile(r"^\s*(?:>\s?)+")
 LANGS = {"javascript": "js", "js": "js", "python": "py", "py": "py", "bash": "sh", "sh": "sh", "shell": "sh"}
 STEP_TIMEOUT = 900
 RUN_TIMEOUT = 90
+QUOTED = "inside a blockquote"
+NOT_SCANNED = "file not scanned (CHANGELOG.md and changelog.d/: release history, quoted old commands)"
+SKIP_DIRS = {".git", "node_modules", "build", "dist", "target", "__pycache__", ".venv", ".pytest_cache", ".ruff_cache", ".next"}
+
+
+def is_release_history(rel):
+    return rel == "CHANGELOG.md" or rel.startswith("changelog.d/")
+
+
+def tracked_markdown():
+    """Paths (relative to ROOT, POSIX) of the git-tracked Markdown files. Untracked and ignored files are not listed."""
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md"], capture_output=True, text=True,
+                         check=True).stdout
+    paths = []
+    for rel in out.split("\0"):
+        if not rel or any(part in SKIP_DIRS for part in rel.split("/")[:-1]):
+            continue
+        if (ROOT / rel).is_file():
+            paths.append(rel)
+    return sorted(paths)
 
 
 def doc_files():
-    files = [ROOT / "README.md"]
-    files += sorted(ROOT.glob("packages/*/README.md"))
-    files += sorted((ROOT / "docs").glob("*.md"))
-    return [f for f in files if f.is_file()]
+    """Every tracked Markdown file except the release history (CHANGELOG.md and changelog.d/)."""
+    return [ROOT / rel for rel in tracked_markdown() if not is_release_history(rel)]
+
+
+def unscanned_blocks():
+    """Fenced blocks of the release history files. They are listed as skipped, never run."""
+    blocks = []
+    for rel in tracked_markdown():
+        if is_release_history(rel):
+            found, _ = parse(ROOT / rel)
+            blocks += found
+    return blocks
 
 
 def is_close(line, fence):
@@ -49,26 +80,43 @@ def is_close(line, fence):
     return len(stripped) >= len(fence) and set(stripped) == {fence[0]}
 
 
+def unquote(line):
+    m = QUOTE.match(line)
+    return line[m.end():] if m else line
+
+
 def parse(path):
     """Return the fenced blocks of a file (file, line, lang, code, marked) and the marker errors."""
-    lines = path.read_text(encoding="utf-8").split("\n")
     rel = path.relative_to(ROOT).as_posix()
+    try:
+        lines = path.read_text(encoding="utf-8").split("\n")
+    except UnicodeDecodeError as exc:
+        # A clear error for the file instead of a crash that would stop `list` and `run` for every file.
+        return [], [f"{rel}: not valid UTF-8 ({exc.reason} at byte {exc.start}); save it as UTF-8"]
     blocks, errors = [], []
     pending = None  # line number of a marker waiting for its fence
     i = 0
     while i < len(lines):
         line = lines[i]
-        fence = FENCE.match(line)
+        quote = QUOTE.match(line)
+        quoted = quote is not None
+        fence = FENCE.match(line[quote.end():] if quoted else line)
         if fence:
             lang = fence.group(3).lower()
             body, j = [], i + 1
-            while j < len(lines) and not is_close(lines[j], fence.group(2)):
-                body.append(lines[j])
+            while j < len(lines) and not is_close(unquote(lines[j]) if quoted else lines[j], fence.group(2)):
+                body.append(unquote(lines[j]) if quoted else lines[j])
                 j += 1
+            if j >= len(lines):
+                # The fence never closes: the rest of the file would be read as code, so say so instead.
+                errors.append(f"{rel}:{i + 1}: code fence is never closed; the rest of the file would be read as code")
             indent = len(fence.group(1))
             code = "\n".join(b[indent:] if b[:indent].strip() == "" else b for b in body) + "\n"
-            blocks.append({"file": rel, "line": i + 1, "lang": lang, "code": code, "marked": pending is not None})
-            if pending is not None and lang not in LANGS:
+            blocks.append({"file": rel, "line": i + 1, "lang": lang, "code": code,
+                           "marked": pending is not None, "quoted": quoted})
+            if pending is not None and quoted:
+                errors.append(f"{rel}:{pending}: snippet-test marker on a block inside a blockquote; it cannot run")
+            elif pending is not None and lang not in LANGS:
                 errors.append(f"{rel}:{pending}: snippet-test marker on a '{lang}' block; only javascript, python and bash can run")
             pending = None
             i = j + 1
@@ -130,6 +178,8 @@ def command_problems(block):
 
 
 def skip_reason(block):
+    if block.get("quoted"):
+        return QUOTED
     if block["lang"] not in LANGS:
         return f"not a runnable language ({block['lang'] or 'no language'})"
     if not block["marked"]:
@@ -148,6 +198,11 @@ def cmd_list():
     for b in blocks:
         reason = skip_reason(b)
         print(f"  {b['file']}:{b['line']} {b['lang'] or '-'}: {'RUN' if reason is None else 'skip - ' + reason}")
+    hidden = unscanned_blocks()
+    counts = Counter(b['file'] for b in hidden)
+    print(f"{len(hidden)} block(s) in {len(counts)} file(s) outside the scanned set")
+    for f, n in sorted(counts.items()):
+        print(f"  {f}: {n} block(s), skip - {NOT_SCANNED}")
     return 1 if errors else 0
 
 
@@ -175,7 +230,7 @@ def build(work):
     npm_src = work / "zn-gate-src"
     shutil.copytree(ROOT / "packages" / "zn-gate", npm_src, ignore=shutil.ignore_patterns("node_modules"))
     subprocess.run(["npm", "ci", "--omit=dev", "--no-audit", "--no-fund"], cwd=npm_src, check=True, timeout=STEP_TIMEOUT)
-    packed = subprocess.run(["npm", "pack", "--silent", "--pack-destination", str(work)], cwd=npm_src, check=True,
+    packed = subprocess.run(["npm", "pack", "--silent", "--ignore-scripts", "--pack-destination", str(work)], cwd=npm_src, check=True,
                             capture_output=True, text=True, timeout=STEP_TIMEOUT).stdout.strip().splitlines()[-1]
     project = work / "project"
     project.mkdir()
@@ -226,6 +281,7 @@ def cmd_run(netns):
         return 1
     todo = [b for b in blocks if skip_reason(b) is None]
     skipped = [b for b in blocks if skip_reason(b) is not None]
+    hidden = unscanned_blocks()
     started = time.time()
     work = Path(tempfile.mkdtemp(prefix="doc-snippets-"))
     failures, rows = [], []
@@ -253,7 +309,9 @@ def cmd_run(netns):
     reasons = {}
     for b in skipped:
         reasons.setdefault(skip_reason(b), []).append(b)
-    lines = [f"Executed {len(rows)} block(s), {len(failures)} failed, skipped {len(skipped)}, "
+    if hidden:
+        reasons[NOT_SCANNED] = hidden
+    lines = [f"Executed {len(rows)} block(s), {len(failures)} failed, skipped {len(skipped) + len(hidden)}, "
              f"total {time.time() - started:.0f} s", ""]
     lines += [f"- {w} {lang}: {res} ({s:.1f} s)" for w, lang, res, s in rows]
     lines += ["", "Skipped:"]

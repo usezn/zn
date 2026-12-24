@@ -91,6 +91,13 @@ test('field values and missing files', () => {
   assert.match(run(noReadme).join('\n'), /README\.md: file not found/);
 });
 
+test('a field with maxLength fails when its value is longer', () => {
+  const facts = { ...FACTS, fields: [{ ...FACTS.fields[0], maxLength: 2 }] };
+  const read = (f) => GOOD[f];
+  assert.match(check(facts, Object.keys(GOOD), read).join('\n'), /license: 3 characters, over the 2/);
+  assert.deepEqual(check({ ...facts, fields: [{ ...facts.fields[0], maxLength: 3 }] }, Object.keys(GOOD), read), []);
+});
+
 test('getPath reads array indexes', () => {
   assert.equal(getPath({ a: [{ b: 1 }] }, 'a.0.b'), 1);
   assert.equal(getPath({}, 'a.0.b'), undefined);
@@ -656,4 +663,58 @@ test('publishedVersions: asks the public registry from a neutral directory with 
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   }
+});
+
+// Action sha pins: `uses: usezn/zn@<sha> # vX.Y.Z` in the docs and the example workflows.
+const SHA_NOW = '16706dd973e6f523f9a6e87df1942ae1cf4814ce';
+const SHA_OLD = '84f85b2ed5bd938d823bc2521d48044eddb2ad84';
+
+test('an Action sha pin whose comment is the docs version passes, in Markdown and YAML', () => {
+  const errs = run({
+    ...GOOD,
+    'docs/action.md': `uses: usezn/zn@${SHA_NOW} # v2.0.0\n`,
+    'examples/workflow.yml': `      - uses: usezn/zn@${SHA_NOW} # v2.0.0\n`,
+  });
+  assert.deepEqual(errs, []);
+});
+
+test('an Action sha pin with a stale version comment fails, with its file and line', () => {
+  const errs = run({
+    ...GOOD,
+    'examples/workflow.yml': `name: x\n      - uses: usezn/zn@${SHA_OLD} # v1.15.0\n`,
+  });
+  assert.equal(errs.length, 1, errs.join('\n'));
+  assert.match(errs[0], new RegExp(`^examples/workflow\\.yml:2: pins usezn/zn@${SHA_OLD} # v1\\.15\\.0, public-facts\\.json says 2\\.0\\.0$`));
+});
+
+test('the same version pinned to two different shas fails', () => {
+  const errs = run({
+    ...GOOD,
+    'docs/a.md': `uses: usezn/zn@${SHA_NOW} # v2.0.0\n`,
+    'examples/b.yml': `uses: usezn/zn@${SHA_OLD} # v2.0.0\n`,
+  });
+  assert.equal(errs.length, 1, errs.join('\n'));
+  assert.match(errs[0], /usezn\/zn is pinned to v2\.0\.0 by 2 different commits: .*docs\/a\.md:1.*examples\/b\.yml:1/);
+});
+
+test('an Action sha pin in upper-case hex is checked like a lower-case one', () => {
+  const stale = run({ ...GOOD, 'examples/workflow.yml': `uses: usezn/zn@${SHA_OLD.toUpperCase()} # v1.15.0\n` });
+  assert.equal(stale.length, 1, stale.join('\n'));
+  assert.match(stale[0], /^examples\/workflow\.yml:1: pins usezn\/zn@84F85B2ED5BD938D823BC2521D48044EDDB2AD84 # v1\.15\.0/);
+  // The same commit written in both cases is one commit, not two.
+  const same = run({
+    ...GOOD,
+    'docs/a.md': `uses: usezn/zn@${SHA_NOW} # v2.0.0\n`,
+    'examples/b.yml': `uses: usezn/zn@${SHA_NOW.toUpperCase()} # v2.0.0\n`,
+  });
+  assert.deepEqual(same, []);
+});
+
+test('a sha pin in an excluded path or a non-checked file type is not checked', () => {
+  const errs = run({
+    ...GOOD,
+    'pkg/test/x.yml': `uses: usezn/zn@${SHA_OLD} # v1.15.0\n`,
+    'code.js': `// usezn/zn@${SHA_OLD} # v1.15.0\n`,
+  });
+  assert.deepEqual(errs, []);
 });

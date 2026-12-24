@@ -42,7 +42,7 @@ A good result: every agent that is set up says **OK**, with a line like this:
   OK Claude Code  blocked the .env file and allowed the ordinary file.
 ```
 
-An agent that is not set up shows `-`, and one that is set up but would not be protected shows `X ... NOT protected`. Both lines print the command that fixes it. The check uses a temporary folder with a fake key, sends nothing and changes no setting. It exits with `0` only when every agent that is set up is protected. See [What each NOT protected line means](../check.md#what-each-not-protected-line-means).
+An agent that is not set up shows `-`, and one that is set up but would not be protected shows `X ... NOT protected`. Both lines print the command that fixes it. The check uses a temporary folder with a fake key, sends nothing and changes no setting. It exits with `0` only when every agent that is set up is protected. If no agent is set up at all, it lists each agent as `not found on this machine`, says there is nothing to check, and exits with `1`. See [What each NOT protected line means](../check.md#what-each-not-protected-line-means).
 
 ## 5. Look at the status
 

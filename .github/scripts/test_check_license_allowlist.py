@@ -28,9 +28,17 @@ def test_matching_lists_pass(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def test_with_exception_on_an_allowed_base_passes(tmp_path):
-    r = run(tmp_path, deny=DENY.replace('"Zlib",', '"Zlib",\n    "MIT WITH LLVM-exception",'))
+def test_with_exception_on_its_documented_base_passes(tmp_path):
+    r = run(tmp_path, allow=ALLOW + "Apache-2.0\n",
+            deny=DENY.replace('"Zlib",', '"Zlib",\n    "Apache-2.0",\n    "Apache-2.0 WITH LLVM-exception",'),
+            workflow=WORKFLOW.replace("MIT, Zlib", "Apache-2.0, MIT, Zlib"))
     assert r.returncode == 0, r.stdout
+
+
+def test_with_exception_on_another_allowed_base_fails(tmp_path):
+    r = run(tmp_path, deny=DENY.replace('"Zlib",', '"Zlib",\n    "MIT WITH LLVM-exception",'))
+    assert r.returncode == 1
+    assert "not a base and exception pair the checkers accept" in r.stdout
 
 
 def test_with_exception_on_a_base_outside_the_list_fails(tmp_path):

@@ -8,6 +8,7 @@ process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { expandPs } = require('./helpers/ps_expand');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -433,7 +434,7 @@ test('install and uninstall refuse a config of the wrong shape and leave it alon
 
 test('there is no project install: ZCode ignores project hooks', (t) => {
   const dir = tempDir(t, 'zn-zc-proj-');
-  assert.throws(() => zc.install({ scope: 'project', projectDir: dir }), /ignores the hooks of a project/);
+  assert.throws(() => zc.install({ scope: 'project', projectDir: dir }), /only in ~\/\.zcode\/cli\/config\.json/);
   assert.equal(fs.existsSync(path.join(dir, '.zcode')), false);
   const un = zc.uninstall({ scope: 'project', projectDir: dir, home: dir });
   assert.equal(un.removed, 0);
@@ -447,7 +448,7 @@ test('install on Windows writes a powershell.exe process hook that exits 2 itsel
   const h = g.hooks[0];
   assert.equal(h.type, 'process');
   assert.deepEqual(h.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-EncodedCommand']);
-  const script = require('../lib/shell-quote').windowsCommandScript(zc.commandText(h));
+  const script = expandPs(require('../lib/shell-quote').windowsCommandScript(zc.commandText(h)));
   assert.match(script, /\$rc = zr .*runner\.js" zcode'; if \(\(\$rc -eq 0 -and \(zk\)\) -or \$rc -eq 2\) \{ zx \$rc \}/);
   assert.match(script, /Console\]::Error\.WriteLine\('zn: its hook cannot start.*exit 2 # zn hook zcode$/);
   assert.ok(cfg.isOurs(zc.commandText(h), 'zcode'));
@@ -467,7 +468,7 @@ test('install warnings: no output rewriting, user config only, fail-open on cras
   const all = zc.install({ home, nodePath: '/usr/bin/node' }).warnings.join('\n');
   assert.doesNotMatch(all, /experimental/);
   assert.match(all, /cannot rewrite what a tool returns/);
-  assert.match(all, /hooks of a project are ignored/);
+  assert.match(all, /zn does not write hooks of a project/);
   assert.match(all, /zn turned it on/);
   assert.match(all, /only exit code 2 blocks/);
   assert.match(all, /new ZCode session/);
@@ -741,7 +742,7 @@ test('uninstall keeps what the user set after zn turned hooks on, and a re-insta
 });
 
 // Windows: the test makes the state folder unwritable with chmod 0555, which a Windows folder does not honor (no mode bits).
-test('uninstall restores "hooks.enabled" only while a zn hook is still there, and reports a state file it cannot delete', { skip: !posix || (process.getuid && process.getuid() === 0) }, (t) => {
+test('uninstall restores "hooks.enabled" only while a zn hook is still there, and reports a state file it cannot delete', { skip: (!posix || (process.getuid && process.getuid() === 0)) && 'POSIX only: and not as root: checks POSIX file modes and links' }, (t) => {
   const home = tempDir(t, 'zn-zc-home-');
   write(home, { hooks: { enabled: false } });
   zc.install({ home, nodePath: '/usr/bin/node' });
@@ -883,7 +884,7 @@ test('launcher deadline: a hook that answers in time gets the input and its exit
 });
 
 // Windows: install writes no sh launcher (see 'Windows launcher: install gives ZCode the deadline' below for its PowerShell form).
-test('install writes the zcode launcher with a deadline far under the entry timeout; other agents\' launchers have none', { skip: !posix }, (t) => {
+test('install writes the zcode launcher with a deadline far under the entry timeout; other agents\' launchers have none', { skip: !posix && 'POSIX only: the launcher is a POSIX sh script with a deadline' }, (t) => {
   const home = tempDir(t, 'zn-zc-deadline-text-');
   zc.install({ home, nodePath: '/usr/bin/node' });
   const text = fs.readFileSync(launcher.launcherFile('zcode', { home, env: process.env }), 'utf8');
@@ -897,7 +898,7 @@ test('Windows launcher: ZCode only, the hook runs as a child with a deadline, a 
   const N = 'C:/Program Files/nodejs/node.exe';
   const R = 'C:/zn/zn-gate/lib/hooks/runner.js';
   const zcodeScript = (event) => launcher.windowsScript('zcode', event, N, R, { deadlineS: zc.LAUNCHER_DEADLINE_S });
-  const pre = zcodeScript('PreToolUse');
+  const pre = expandPs(zcodeScript('PreToolUse'));
   assert.match(pre, /function zr\(\$f, \$a\)/);
   assert.ok(pre.includes('.Wait(' + zc.LAUNCHER_DEADLINE_S * 1000 + ')'));
   assert.match(pre, /RedirectStandardInput = \$true/);
@@ -907,9 +908,9 @@ test('Windows launcher: ZCode only, the hook runs as a child with a deadline, a 
   assert.match(pre, /\$rc = -1/);
   // timeout (-1) and crashes fall through to the same block text as before: exit 2 with "hook failed" for the blocking events
   assert.match(pre, /Console\]::Error\.WriteLine\('zn: its hook cannot start.*exit 2 # zn hook zcode$/);
-  assert.match(zcodeScript('PermissionRequest'), /exit 2 # zn hook zcode$/);
-  assert.match(zcodeScript('UserPromptSubmit'), /exit 2 # zn hook zcode$/);
-  assert.match(zcodeScript('PostToolUse'), /systemMessage.*exit 0 # zn hook zcode$/);
+  assert.match(expandPs(zcodeScript('PermissionRequest')), /exit 2 # zn hook zcode$/);
+  assert.match(expandPs(zcodeScript('UserPromptSubmit')), /exit 2 # zn hook zcode$/);
+  assert.match(expandPs(zcodeScript('PostToolUse')), /systemMessage.*exit 0 # zn hook zcode$/);
   assert.doesNotMatch(zcodeScript('PostToolUse'), /exit 2 # zn hook/);
   assert.ok(cfg.isOurs(pre, 'zcode'));
   // install uses the 28 s constant
@@ -922,7 +923,7 @@ test('Windows launcher: install gives ZCode the deadline; other agents\' Windows
   const script = require('../lib/shell-quote').windowsCommandScript(zc.commandText(h));
   assert.ok(script.includes('.Wait(' + zc.LAUNCHER_DEADLINE_S * 1000 + ')'));
   for (const id of ['codex', 'cursor', 'gemini', 'antigravity']) {
-    const s = launcher.windowsScript(id, 'PreToolUse', 'C:/node/node.exe', 'C:/z/runner.js');
+    const s = expandPs(launcher.windowsScript(id, 'PreToolUse', 'C:/node/node.exe', 'C:/z/runner.js'));
     assert.doesNotMatch(s, /function zr|taskkill|Stopwatch/, id);
     assert.match(s, /& 'C:\/node\/node\.exe' 'C:\/z\/runner\.js' /, id);
   }
@@ -930,7 +931,7 @@ test('Windows launcher: install gives ZCode the deadline; other agents\' Windows
 });
 
 // Windows: the test reads the process id the sh script writes and checks it with process.kill(pid, 0); a Git Bash id is not a Windows id.
-test('launcher deadline: a grandchild that holds the output open neither keeps the caller waiting nor outlives the launcher', { skip: !posix }, (t) => {
+test('launcher deadline: a grandchild that holds the output open neither keeps the caller waiting nor outlives the launcher', { skip: !posix && 'POSIX only: the launcher is a POSIX sh script with a deadline' }, (t) => {
   const home = tempDir(t, 'zn-zc-grandchild-');
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
   const cases = [
@@ -965,7 +966,7 @@ test('launcher deadline: a hook that ignores TERM is killed (KILL) one second af
 });
 
 // Windows: child.kill('SIGTERM') ends the process at once on Windows; there is no signal for the launcher's trap to catch.
-test('launcher deadline: a TERM sent to the launcher removes its private temporary files', { skip: !posix }, async (t) => {
+test('launcher deadline: a TERM sent to the launcher removes its private temporary files', { skip: !posix && 'POSIX only: the launcher is a POSIX sh script with a deadline' }, async (t) => {
   const home = tempDir(t, 'zn-zc-term-');
   const tmp = tempDir(t, 'zn-zc-term-tmp-');
   const hook = fakeNode(t, 'cat >/dev/null; sleep 30');

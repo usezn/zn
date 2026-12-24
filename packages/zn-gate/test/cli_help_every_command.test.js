@@ -26,8 +26,8 @@ function documentedCommands() {
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-help-'));
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 
-function help(words) {
-  return spawnSync(process.execPath, [CLI, ...words, '--help'], {
+function help(words, flag = '--help') {
+  return spawnSync(process.execPath, [CLI, ...words, flag], {
     encoding: 'utf8',
     input: '',
     timeout: 20000,
@@ -43,24 +43,24 @@ test('docs/cli.md lists commands to check', () => {
   }
 });
 
-// Known gap, pinned as it is today: "vault log export --help" prints its usage
-// on stderr and exits 2 instead of answering like the other commands.
-const HELP_ON_STDERR = new Set(['vault log export']);
+for (const words of documentedCommands()) {
+  for (const flag of ['--help', '-h']) {
+    test(`${words.join(' ')} ${flag} exits 0 with text on stdout and nothing on stderr`, () => {
+      const r = help(words, flag);
+      assert.strictEqual(r.error, undefined);
+      assert.strictEqual(r.status, 0, 'exit code; stderr: ' + r.stderr);
+      assert.ok(r.stdout.trim().length > 0, 'stdout is empty');
+      assert.strictEqual(r.stderr, '');
+    });
+  }
+}
 
-test('vault log export --help prints usage on stderr and exits 2', () => {
-  const r = help(['vault', 'log', 'export']);
+test('vault log export without --otlp is a usage error: stderr and exit 2', () => {
+  const r = spawnSync(process.execPath, [CLI, 'vault', 'log', 'export'], {
+    encoding: 'utf8', input: '', timeout: 20000,
+    env: { ...process.env, HOME: home, USERPROFILE: home, ZN_LOCAL_ONLY: 'true' },
+  });
   assert.strictEqual(r.status, 2);
   assert.strictEqual(r.stdout, '');
   assert.match(r.stderr, /^usage: zn vault log export/);
 });
-
-for (const words of documentedCommands()) {
-  if (HELP_ON_STDERR.has(words.join(' '))) continue;
-  test(`${words.join(' ')} --help exits 0 with text on stdout and nothing on stderr`, () => {
-    const r = help(words);
-    assert.strictEqual(r.error, undefined);
-    assert.strictEqual(r.status, 0, 'exit code; stderr: ' + r.stderr);
-    assert.ok(r.stdout.trim().length > 0, 'stdout is empty');
-    assert.strictEqual(r.stderr, '');
-  });
-}

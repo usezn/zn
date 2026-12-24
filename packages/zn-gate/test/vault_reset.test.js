@@ -120,7 +120,7 @@ test('a confirmed reset backs up the old vault and a new empty vault works', asy
 
   // The backup still opens with the old passphrase; the live vault is new and empty.
   const oldId = await store.decryptWithPassphrase(OLD, new Uint8Array(fs.readFileSync(path.join(s.znHome, backups[0], 'vault', 'identity.age'))));
-  assert.match(oldId, /^AGE-SECRET-KEY-1/);
+  assert.match(oldId, /^AGE-SECRET-KEY-PQ-1/);
   const u = await daemon.unlock({ passphrase: NEW, workFactor: 10 });
   assert.equal(u.created, true);
   await daemon.lock({});

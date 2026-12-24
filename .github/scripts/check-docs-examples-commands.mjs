@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { stripHashComment } from './strip-hash-comment.mjs';
 
 const SHELL_LANGS = new Set(['sh', 'bash', 'shell', 'console', 'zsh', 'powershell', 'pwsh', 'ps1', 'bat', 'cmd']);
 
@@ -60,7 +61,7 @@ export function documentedCommands(cliText) {
 
 /* Subcommands run by one shell line: [{ program, sub }]; sub is null when no word follows. */
 export function commandsInLine(line) {
-  let text = line.replace(/\s+#.*$/, '').replace(/^\s*(?:\$|>|PS [^>]*>)\s+/, '');
+  let text = stripHashComment(line).replace(/^\s*(?:\$|>|PS [^>]*>)\s+/, '');
   const found = [];
   for (const segment of text.split(/&&|\|\||;|\||\$\(/)) {
     const words = segment.trim().split(/\s+/).filter(Boolean);

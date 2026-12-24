@@ -8,7 +8,7 @@ details. Run every command in your own terminal, not through your agent.
 
 ## How to read this table
 
-Each row is one way to install zn, or one operating system. The "Command" column is what you run; the
+Each row is one way to install zn, or one operating system. The "Command" column is what you run (the `zn-gate` and `zn` commands are described in [cli.md](cli.md)); the
 "Verify with" column is the command that shows the install worked. Run each command in your own terminal, not
 through your agent. The Windows row only summarizes what [compat.md](compat.md) says per agent, so read that page
 before you rely on it.
@@ -32,8 +32,10 @@ Notation used in the tables:
 |---|---|---|
 | Guided setup (`init`) | `npx -y zn-gate init` | `npx -y zn-gate check`, then `npx -y zn-gate test` (exits with `0` when all built-in examples pass) |
 | Global program | `npm install -g zn-gate`, then `zn hooks install <agent>` | `zn-gate check` |
-| Python package | `pip install zn-gate` | `zn-gate status` (prints the version, the Python version and whether the optional cloud check is on). The Python package sets up no agent coverage, so `check` belongs to the npm package. |
+| Python package | `pip install zn-gate` | `zn-gate status` (prints the version, the Python version and whether the optional cloud check is on). The Python package sets up no agent coverage. Its `check` runs only the Python guard self-test (exit `0` when it works, `1` when not); the agent hook check, `npx -y zn-gate check`, needs the npm package and Node.js. |
 | Hooks for one agent | `zn hooks install claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `copilot`, `zcode` or `gemini` (experimental) | `npx -y zn-gate check` |
+
+`zn hooks install` and `zn hooks uninstall` need an interactive terminal: run them yourself in a terminal window, not through your agent or a script. Without one they stop with exit code `77` and change nothing. The agents they accept are `claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `copilot`, `gemini` and `zcode`. For machines you do not sit at, see [Deploy zn-gate's hooks to every machine](team.md#deploy-zn-gates-hooks-to-every-machine-managed-settings).
 
 `init` ends with the `check` run. `check` makes a temporary folder with a fake key in a `.env` file, asks your
 agent's hook to read it, and deletes the folder. If it says `NOT protected`, see
@@ -43,9 +45,11 @@ agent's hook to read it, and deletes the folder. If it says `NOT protected`, see
 
 | Operating system | What the pages say | Verify with |
 |---|---|---|
-| Windows | Documented per agent in the Windows row of [compat.md](compat.md). Claude Code is supported, including its PowerShell tool (2.1.299 or later). Codex CLI and OpenCode have one end-to-end run each on Windows Server 2022; Cursor is not tested; Antigravity is not verified by us. | `npx -y zn-gate check`. If PowerShell says "running scripts is disabled on this system", use `npx.cmd -y zn-gate check` |
+| Windows | Documented per agent in the Windows row of [compat.md](compat.md). Claude Code is supported, including its PowerShell tool (2.1.299 or later). Codex CLI and OpenCode have one end-to-end run each on Windows Server 2022; Cursor: install steps run on Windows Server 2022, the app itself is not tested; Antigravity is not verified by us. | `npx -y zn-gate check`. If PowerShell says "running scripts is disabled on this system", use `npx.cmd -y zn-gate check` |
 | macOS | No separate install steps. The same commands apply; compat.md mentions macOS only for managed settings paths and for how approved programs are started. | `npx -y zn-gate check` |
 | Linux | The same commands apply. On Debian or Ubuntu, `sudo apt install nodejs` can install an old Node.js (Ubuntu 22.04 ships version 12): run `node --version` and, if it is older than 18, install a current Node.js from [nodejs.org](https://nodejs.org/) or the NodeSource packages (see [first-5-minutes.md](first-5-minutes.md#before-you-start)). | `npx -y zn-gate check` |
+
+On Linux (x64 and arm64), a user install for Claude Code and ZCode (`zn hooks install claude-code` or `zn hooks install zcode`) starts the hook through a small statically linked launcher, `~/.zn/hooks/zn-hook-launcher`. It runs before any dynamic loader, so `LD_TRACE_LOADED_OBJECTS` or `LD_DEBUG=help` in the agent's environment can no longer make the hook exit before it runs: the launcher blocks the call instead. The install copies the launcher only when its SHA-256 matches, runs it once as a test, and switches the hook to it only when the test passes. When the package has no matching launcher for the machine, or the test run fails, the install keeps the earlier hook and prints a warning that this protection is missing. Project installs (`--project`), other systems and the other agents are not covered; see the [threat model](threat-model.md) for the limits.
 
 Node.js 22 LTS is recommended (from [nodejs.org](https://nodejs.org/)). Node.js 18 or later works for the hooks and the CLI; the Claude Code plugin needs 20.19 or later. The npm package declares Node.js 18 or later in the `engines` field of its package.json. Using only the Python package (`pip install zn-gate`, without the hooks) does not need Node.js. Without `npx`, install the LTS version from [nodejs.org](https://nodejs.org/) and open a new terminal.
 

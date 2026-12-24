@@ -53,6 +53,11 @@ fn endpoint_for_log(endpoint: &str) -> String {
     }
 }
 
+/// The log line for a SIEM batch that could not be sent.
+fn network_error_line(err: reqwest::Error) -> String {
+    format!("SIEM export network error: {}", err.without_url())
+}
+
 /// Longest wait between retries of a failing endpoint.
 pub const BACKOFF_MAX: Duration = Duration::from_secs(120);
 
@@ -440,7 +445,7 @@ impl SiemExporter {
                 false
             }
             Err(e) => {
-                error!("SIEM export network error: {}", e);
+                error!("{}", network_error_line(e));
                 false
             }
         }
@@ -449,6 +454,26 @@ impl SiemExporter {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn network_error_line_has_no_path_or_query() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let url =
+            format!("http://127.0.0.1:{port}/ingest/fake-path-secret?apikeyq=fake-query-secret");
+        let err = reqwest::Client::new().post(&url).send().await.unwrap_err();
+        let line = network_error_line(err);
+        for secret in [
+            "fake-path-secret",
+            "fake-query-secret",
+            "/ingest",
+            "apikeyq",
+        ] {
+            assert!(!line.contains(secret), "{line}");
+        }
+    }
+
     #[test]
     fn endpoint_log_line_has_no_credentials_path_or_query() {
         let shown = super::endpoint_for_log(

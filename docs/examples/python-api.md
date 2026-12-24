@@ -61,7 +61,7 @@ print(record is not None)
 
 ## Verify the decision log
 
-`verify_evidence_ledger` checks the chain and returns `{'valid', 'total', 'verified', 'broken_index', 'error'}`.
+`verify_evidence_ledger` checks the chain and returns `{'valid', 'total', 'verified', 'broken_index', 'error'}`, plus `'tip_record_hash'` (the hash of the last record) when the chain is intact. Intact means no record was changed or removed in the middle; it does not show that the log was not cut short or rewritten as a whole, so keep the tip hash and the count somewhere else.
 
 ```python
 from zn_gate import verify_evidence_ledger

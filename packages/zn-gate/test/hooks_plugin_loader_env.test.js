@@ -103,8 +103,8 @@ test('ZCode zn-hook.ps1 (static: not run on Windows here): every Node.js it star
   const text = read(ZCODE_PS1);
   const m = text.match(/function New-Info\([^)]*\) \{\n([\s\S]*?)\n  return \$i\n\}/);
   assert.ok(m, 'New-Info is there');
-  const want = "  foreach ($n in @(" + loaderEnv.WINDOWS_NAMES.map((n) => "'" + n + "'").join(', ') + ")) { [void]$i.EnvironmentVariables.Remove($n) }";
-  assert.ok(m[1].split('\n').includes(want), 'New-Info removes ' + loaderEnv.WINDOWS_NAMES.join(', '));
+  const want = "  foreach ($n in @(" + loaderEnv.NODE_ENV_NAMES.map((n) => "'" + n + "'").join(', ') + ")) { [void]$i.EnvironmentVariables.Remove($n) }";
+  assert.ok(m[1].split('\n').includes(want), 'New-Info removes ' + loaderEnv.NODE_ENV_NAMES.join(', '));
   assert.doesNotMatch(m[1].split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'), /NODE_EXTRA_CA_CERTS|PROXY/);
   // Every process the script starts (the version probe and the launch) is built by New-Info.
   assert.equal((text.match(/ProcessStartInfo\]::new\(/g) || []).length, 1, 'only New-Info makes a ProcessStartInfo');

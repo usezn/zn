@@ -98,6 +98,16 @@ export function pinnedFiles(all, exclude) {
   return all.filter((f) => /\.(md|json)$/.test(f) && !exclude.some((p) => f === p || f.startsWith(p)));
 }
 
+// A pin of the Action by commit sha with its release in a comment: `uses: usezn/zn@<40-hex> # vX.Y.Z`. The Action
+// workflow files (YAML) carry these, so they are read too. The version comment is checked like the other pins.
+// GitHub resolves a commit id in either case, so the hex is matched case-insensitively and compared in lower case.
+export const SHA_PIN = /usezn\/zn@([0-9a-fA-F]{40})[ \t]+#[ \t]*v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?![0-9A-Za-z.-])/g;
+
+/** Files whose Action sha pins are checked: tracked Markdown, JSON and YAML, minus the excluded prefixes. */
+export function shaPinnedFiles(all, exclude) {
+  return all.filter((f) => /\.(md|json|ya?ml)$/.test(f) && !exclude.some((p) => f === p || f.startsWith(p)));
+}
+
 /** Public surfaces where a plugin marketplace is added: every `marketplace add usezn/zn` there must name the plugin tag plugin-v<pluginVersion>. */
 export function marketplaceFiles(all) {
   return all.filter((f) => /\.md$/.test(f) && (f === 'README.md' || /^packages\/[^/]+\/README\.md$/.test(f) || /^plugins\/.*README\.md$/.test(f) || f.startsWith('docs/')));
@@ -238,6 +248,31 @@ export function check(facts, files, read, options = {}) {
     }
   }
 
+  // Action pins by commit sha: the version comment must be the docs version, and each version must be pinned to one
+  // commit everywhere (a second sha for the same version means one of the pins was not moved).
+  const shaByVersion = new Map(); // version -> Map(sha -> [file:line, ...])
+  for (const f of shaPinnedFiles(files, facts.version.pinsExclude || [])) {
+    const s = text(f);
+    if (s === null) continue;
+    for (const m of s.matchAll(SHA_PIN)) {
+      const [, rawSha, ver] = m;
+      const sha = rawSha.toLowerCase();
+      const line = s.slice(0, m.index).split('\n').length;
+      const where = `${f}:${line}`;
+      if (!shaByVersion.has(ver)) shaByVersion.set(ver, new Map());
+      const bySha = shaByVersion.get(ver);
+      if (!bySha.has(sha)) bySha.set(sha, []);
+      bySha.get(sha).push(where);
+      if (ver !== docs && !allowed.has(`${f}\0${m[0]}`)) errors.push(`${where}: pins ${m[0]}, public-facts.json${docsLabel} says ${docs}`);
+    }
+  }
+  for (const [ver, bySha] of shaByVersion) {
+    if (bySha.size > 1) {
+      const parts = [...bySha].map(([sha, wheres]) => `${sha} (${wheres.join(', ')})`);
+      errors.push(`usezn/zn is pinned to v${ver} by ${bySha.size} different commits: ${parts.join('; ')}`);
+    }
+  }
+
   // Every command that adds the plugin marketplace names the plugin tag plugin-v<pluginVersion>: Claude Code takes it
   // with `#` (usezn/zn#plugin-vX.Y.Z) and Codex with `--ref` (usezn/zn --ref plugin-vX.Y.Z). The pin is committed after
   // npm publishes a release, so the release tag vX.Y.Z holds the pin of the previous release, and an untagged add or a
@@ -314,6 +349,7 @@ export function check(facts, files, read, options = {}) {
   }
 
   for (const fact of facts.fields || []) {
+    if (fact.maxLength && fact.value.length > fact.maxLength) errors.push(`${fact.id}: ${fact.value.length} characters, over the ${fact.maxLength} the registry shows`);
     for (const { file, json: path, regex } of fact.files) {
       let got;
       if (path) got = getPath(json(file), path);

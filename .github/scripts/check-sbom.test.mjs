@@ -29,9 +29,10 @@ function tempDir() {
   return d;
 }
 
+const MIT = [{ license: { id: 'MIT' } }];
 const COMPONENTS = [
-  { type: 'library', name: 'left-pad', version: '1.3.0' },
-  { type: 'library', name: 'ms', version: '2.1.3' },
+  { type: 'library', name: 'left-pad', version: '1.3.0', licenses: MIT },
+  { type: 'library', name: 'ms', version: '2.1.3', licenses: MIT },
 ];
 
 // A valid bom; `extra` is merged over it, and a key set to undefined is left out.
@@ -68,7 +69,7 @@ test('a valid SBOM passes and reports the version and the number of dependencies
 });
 
 test('the dependency count follows the components list', () => {
-  const three = [...COMPONENTS, { type: 'library', name: 'semver', version: '7.6.0' }];
+  const three = [...COMPONENTS, { type: 'library', name: 'semver', version: '7.6.0', licenses: MIT }];
   assert.match(run(sbomFile(bom({ components: three }))).stdout, /, 3 dependencies/);
   assert.match(run(sbomFile(bom({ components: [] }))).stdout, /, 0 dependencies/);
 });

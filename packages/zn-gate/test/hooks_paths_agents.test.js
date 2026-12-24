@@ -20,7 +20,6 @@ const { tempDir } = require('./helpers/tmp');
 
 const FAKE = generateAll(6161, { perType: 1, piiPerType: 1 });
 const AWS = FAKE.secrets.find((s) => s.type === 'aws_access_key_id').value;
-const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
 const WIN = process.platform === 'win32';
 
 function tmpHome(t) {
@@ -49,7 +48,7 @@ test('credential paths are found through ~, $HOME, ${HOME}, %USERPROFILE% and $e
   }
 });
 
-test('a link inside the project to a credential file is the credential file', { skip: WIN }, (t) => {
+test('a link inside the project to a credential file is the credential file', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   const { home, proj } = tmpHome(t);
   fs.mkdirSync(path.join(home, '.aws'));
   fs.writeFileSync(path.join(home, '.aws', 'credentials'), 'x\n');
@@ -57,11 +56,127 @@ test('a link inside the project to a credential file is the credential file', { 
   assert.equal(policy.classifyPath('notes.txt', { home, cwd: proj, env: {} }).kind, 'credential');
 });
 
-test('case is ignored on Windows and macOS, and kept on Linux', (t) => {
+test('case is ignored for protected names on every platform', (t) => {
   const { home, proj } = tmpHome(t);
-  const upper = path.join(home, '.AWS', 'CREDENTIALS');
-  const c = policy.classifyPath(upper, { home, cwd: proj, env: {} });
-  assert.equal(c ? c.kind : null, CASE_INSENSITIVE ? 'credential' : null);
+  const opts = { home, cwd: proj, env: {} };
+  for (const p of ['.AWS/CREDENTIALS', '.Docker/Config.json', '.KUBE/CONFIG', '.Config/GH/Hosts.yml', '.SSH/ID_RSA']) {
+    assert.equal(policy.classifyPath(path.join(home, p), opts).kind, 'credential', p);
+  }
+  assert.equal(policy.classifyPath(path.join(home, '.ZN', 'vault.age'), opts).kind, 'zn_state');
+  assert.equal(policy.classifyPath(path.join(home, '.Claude', 'Plugins', 'x.json'), opts).kind, 'agent_config');
+  assert.equal(policy.classifyPath(path.join(proj, '.ENV'), opts).kind, 'dotenv');
+  assert.equal(policy.classifyPath(path.join(home, 'notes', 'credentials.txt'), opts), null);
+});
+
+test('a relative credential name after a cd is the file in the folder the cd leads to', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  for (const cmd of ['cd ~/.aws && cat credentials', 'cd ~/.docker && cat config.json', 'cd ~/.kube; cat config',
+    'cd ~/.config/gh && cat hosts.yml', 'cd ~/.ssh && cat id_rsa', 'cd ~/.ssh && cat deploy_key', 'cd ~/.ssh && cat id_r*',
+    'cd ~/.aws\ncat credentials', 'cd ~/.aws || cat credentials', 'pushd ~/.aws && cat credentials',
+    'Set-Location ~/.aws; Get-Content credentials', 'cd ~/.aws && cat ./credentials', 'cd ~/.aws && head credentials',
+    'cd $SOMEWHERE && cat credentials', 'cd ~/.AWS && cat Credentials']) {
+    assert.ok(policy.bashDenial(cmd, opts), cmd);
+  }
+  for (const cmd of ['cd ~/.aws && ls', 'cd ~/.ssh && cat id_rsa.pub', 'cd src && cat credentials', 'cd src && cat config.json',
+    'cd ~ && cat notes.txt', 'cat credentials', 'cd .. && cat README.md', 'cd proj2 && cat hosts.yml']) {
+    assert.equal(policy.bashDenial(cmd, opts), null, cmd);
+  }
+});
+
+test('a cd that returns to an earlier folder (cd -, popd) or cannot be followed still reaches the credential file', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  const envOpts = { home, cwd: proj, env: { HOME: home, AWS_SHARED_CREDENTIALS_FILE: path.join(home, 'fake-creds', 'token') } };
+  for (const cmd of ['cd ~/.kube; cd /tmp; cd -; cat config', 'cd ~/.kube && cd /tmp && cd - && cat config',
+    'pushd ~/.kube; pushd /tmp; popd; cat config', 'cd ~/.docker; cd /tmp; cd -; cat config.json',
+    'cd ~/.kube; cd $(echo /tmp); cat config', 'cd "$X"; cat config', 'cd ~/.aws; cd /tmp; cd -; cat credentials']) {
+    assert.ok(policy.bashDenial(cmd, opts), cmd);
+  }
+  for (const cmd of ['cd "$(dirname "$AWS_SHARED_CREDENTIALS_FILE")"; cat token', 'cd "$(dirname "$AWS_SHARED_CREDENTIALS_FILE")" && cat token',
+    'cd ~/fake-creds; cd /tmp; cd -; cat token', 'cd "$X"; cat token']) {
+    assert.ok(policy.bashDenial(cmd, envOpts), cmd);
+  }
+  for (const cmd of ['cd ./app && cat config.json', 'cd ./app; cd /tmp; cd -; cat config.json', 'cd src; cd ..; cd -; cat README.md',
+    'pushd src; popd; cat config.json', 'cd ~/.kube; cd /tmp; cd -; ls', 'cd - && cat notes.txt']) {
+    assert.equal(policy.bashDenial(cmd, envOpts), null, cmd);
+  }
+  // Directory credential variables (AZURE_CONFIG_DIR, DOCKER_CONFIG): both a known cd into them and an opaque
+  // cd that might resolve into them fail closed for arbitrary-name reads and recursive searches.
+  for (const dirEnvOpts of [
+    { home, cwd: proj, env: { HOME: home, AZURE_CONFIG_DIR: path.join(home, 'az-cfg'), DOCKER_CONFIG: path.join(home, 'dk-cfg') } },
+    { home, cwd: proj, env: { HOME: home, AZURE_CONFIG_DIR: path.join(home, '.azure'), DOCKER_CONFIG: path.join(home, '.docker') } },
+  ]) {
+    assert.ok(policy.bashDenial('cd "$AZURE_CONFIG_DIR" && cat anything.txt', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$DOCKER_CONFIG" && cat anything.txt', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && cat accessTokens.json', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && cat config.json', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && cat anything.txt', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && grep -r AWS .', dirEnvOpts));
+    // Other files under a custom credential folder stay refused after a cd zn cannot follow, whatever their name.
+    for (const f of ['msal_token_cache.json', 'azureProfile.json', 'docker-credential-helper.json', 'plugins/helper.json']) {
+      assert.ok(policy.bashDenial('cd "$X" && cat ' + f, dirEnvOpts), f);
+    }
+  }
+});
+
+test('a bare config read after a cd zn cannot follow says why it was refused and how to go on', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  for (const cmd of ['cd "$X"; cat config', 'cd $D && cat config.json']) {
+    const msg = policy.bashDenial(cmd, opts);
+    assert.match(msg, /^zn: config(?:\.json)? was not read because this command changes to a folder zn cannot follow, and zn could not tell which folder the cd leads to\. /, cmd);
+    assert.match(msg, /such as ~\/\.aws\/config or ~\/\.docker\/config\.json, and secret values never go to the model\./, cmd);
+    assert.match(msg, /Give the absolute path of the file, for example `cat \/absolute\/path\/to\/config`, or use a cd that zn can follow, for example `cd app && cat config`\.$/, cmd);
+  }
+});
+
+test('a credential found in a folder zn followed is not blamed on a later cd zn cannot follow', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  for (const cmd of ['cd ~/.kube; cd $X; cat config', 'cd ~/.aws; cd "$X"; cat credentials']) {
+    const msg = policy.bashDenial(cmd, opts);
+    assert.match(msg, /was not read because zn treats it as holding secrets/, cmd);
+    assert.doesNotMatch(msg, /cannot follow/, cmd);
+  }
+  // Only the cd zn cannot follow leads to the file: that reason stays.
+  for (const cmd of ['cd $X; cat config', 'cd ~/.aws; cd $X; cat config']) {
+    assert.match(policy.bashDenial(cmd, opts), /changes to a folder zn cannot follow/, cmd);
+  }
+});
+
+test('only file operands of reading commands, placed after the cd, are judged in the folder the cd leads to', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  // A subcommand, an echoed word or the argument of another program is not a file that is read.
+  for (const cmd of ['cd "$REPO" && git config user.email', 'cd "$REPO" && git -C . config --get user.name', 'cd $X && echo config',
+    'cd $X && echo config.json', 'cd $X && docker config ls', 'cd "$(echo config)" && ls', 'cd $X && printf config']) {
+    assert.equal(policy.bashDenial(cmd, opts), null, cmd);
+  }
+  // A name that stands before the cd is not in the folder the cd leads to.
+  for (const cmd of ['cat config; cd ~/.kube', 'cat config && cd $X', 'head config.json; cd ~/.docker', 'cat credentials; cd ~/.aws']) {
+    assert.equal(policy.bashDenial(cmd, opts), null, cmd);
+  }
+  // After the cd the same name is the credential file.
+  for (const cmd of ['cd ~/.kube; cat config', 'cd ~/.docker && head config.json', 'cd $X && cat config', 'cd ~/.aws; cat credentials']) {
+    assert.ok(policy.bashDenial(cmd, opts), cmd);
+  }
+});
+
+test('names are matched without regard to case, but a folder that differs only in case is not the home folder on Linux', (t) => {
+  if (WIN || process.platform === 'darwin') return;
+  const { home, proj } = tmpHome(t);
+  const swapped = home.replace(/[A-Za-z]/g, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  assert.notEqual(swapped, home);
+  // Protected names: refused whatever the case.
+  assert.equal(policy.classifyPath(path.join(home, '.AWS', 'CREDENTIALS'), { home, cwd: proj, env: {} }).kind, 'credential');
+  // ZN_HOME in a folder that only differs in case from the home folder is another folder: it is protected, not taken for the home.
+  const zh = path.join(swapped, 'zn-data');
+  const c = policy.classifyPath(path.join(zh, 'vault.age'), { home, cwd: proj, env: { ZN_HOME: zh } });
+  assert.equal(c && c.kind, 'zn_state');
+  // An upper-case .PUB is not the public key of the same name.
+  assert.equal(policy.classifyPath(path.join(home, '.ssh', 'id_rsa.pub'), { home, cwd: proj, env: {} }), null);
+  assert.equal(policy.classifyPath(path.join(home, '.ssh', 'ID_RSA.PUB'), { home, cwd: proj, env: {} }).kind, 'credential');
 });
 
 test('credential environment variables name credential paths, set or not', (t) => {
@@ -135,6 +250,9 @@ test('the agents hook and plugin configuration cannot be written, but can be rea
     path.join(proj, '.claude', 'settings.local.json'),
     path.join(home, '.codex', 'hooks.json'),
     path.join(home, '.cursor', 'hooks.json'),
+    path.join(proj, '.agents', 'mcp_config.json'),
+    path.join(home, '.gemini', 'config', 'mcp_config.json'),
+    path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
     path.join(proj, 'opencode.json'),
     path.join(home, '.config', 'opencode', 'plugins', 'zn-gate.js'),
     path.join(proj, '.opencode', 'plugins', 'zn-gate.js'),
@@ -151,6 +269,9 @@ test('shell commands cannot write the agents hook configuration', (t) => {
   const opts = { home, cwd: proj, env: {} };
   assert.match(policy.bashDenial('echo {} > ~/.claude/settings.json', opts), /protected/);
   assert.match(policy.bashDenial('sed -i s/a/b/ ~/.cursor/hooks.json', opts), /protected/);
+  assert.match(policy.bashDenial('echo {} > ~/.gemini/config/mcp_config.json', opts), /protected/);
+  assert.match(policy.bashDenial('sed -i s/a/b/ .agents/mcp_config.json', opts), /protected/);
+  assert.equal(policy.bashDenial('cat ~/.gemini/config/mcp_config.json', opts), null, 'reading is allowed');
   assert.match(policy.bashDenial('cat ~/.claude/settings.json > /dev/null; rm ~/.claude/settings.json', opts), /protected/);
   assert.match(policy.bashDenial('python3 -c "open(\'.cursor/hooks.json\',\'w\')"', opts), /protected/);
   assert.equal(policy.bashDenial('cat ~/.claude/settings.json', opts), null, 'reading is allowed');
@@ -246,7 +367,7 @@ test('a project folder named like an agent folder is not the agent plugin folder
   assert.match(policy.writeDenial(path.join(proj, '.agents', 'plugins', 'p', 'hooks.json'), opts), /protected/);
 });
 
-test('~/.zn and the plugin folders through a linked home or project: the real path is protected too', { skip: WIN }, (t) => {
+test('~/.zn and the plugin folders through a linked home or project: the real path is protected too', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   const base = tempDir(t, 'zn-linkhome-');
   const realHome = path.join(base, 'data', 'u');
   fs.mkdirSync(realHome, { recursive: true });
@@ -295,10 +416,12 @@ test('a relative write after a cd into the home folder, or to a place zn cannot 
   const { home, proj } = tmpHome(t);
   const opts = { home, cwd: proj, env: { HOME: home } };
   for (const cmd of ['cd ~ && rm -rf .gemini/antigravity-cli', 'cd && rm -rf .zn', 'cd $HOME && rm -rf .claude/plugins',
-    'cd ~/.gemini && rm -rf antigravity-cli', 'cd $SOMEWHERE && rm -rf .zn', 'cd ~ ; echo {} > .claude/plugins/installed_plugins.json']) {
+    'cd ~/.gemini && rm -rf antigravity-cli', 'cd $SOMEWHERE && rm -rf .zn', 'cd ~ ; echo {} > .claude/plugins/installed_plugins.json',
+    // A read in the zn state folder after a cd is refused like the same path read without a cd.
+    'cd ~ && cat .zn/x']) {
     assert.ok(policy.bashDenial(cmd, opts), cmd);
   }
-  for (const cmd of ['cd src && rm -rf .gemini', 'cd ~ && rm -rf tmp', 'cd ~ && cat .zn/x', 'cd build && rm -rf .zn-cache']) {
+  for (const cmd of ['cd src && rm -rf .gemini', 'cd ~ && rm -rf tmp', 'cd build && rm -rf .zn-cache']) {
     assert.equal(policy.bashDenial(cmd, opts), null, cmd);
   }
 });
@@ -350,7 +473,7 @@ test('env -C, git -C and find -delete or -exec rm under the home folder are foll
   }
 });
 
-test('a linked agent configuration or plugin folder (dotfiles) is protected at its real place too', { skip: WIN }, (t) => {
+test('a linked agent configuration or plugin folder (dotfiles) is protected at its real place too', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   // For each agent: the configuration folder linked elsewhere, and (separately) only its plugin folder linked elsewhere.
   for (const [conf, sub] of [['.claude', 'plugins'], ['.codex', 'plugins'], ['.cursor', 'plugins'], ['.zcode/cli', 'plugins'],
     ['.gemini/config', 'plugins'], ['.gemini/antigravity-cli', 'plugins']]) {
@@ -383,7 +506,7 @@ test('a linked agent configuration or plugin folder (dotfiles) is protected at i
   }
 });
 
-test('a linked Gemini or ZCode configuration folder keeps its plugin state protected at its real place', { skip: WIN }, (t) => {
+test('a linked Gemini or ZCode configuration folder keeps its plugin state protected at its real place', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   const { home, proj } = tmpHome(t);
   const elsewhere = tempDir(t, 'zn-dotfiles-');
   const opts = { home, cwd: proj, env: { HOME: home } };
@@ -398,7 +521,7 @@ test('a linked Gemini or ZCode configuration folder keeps its plugin state prote
   assert.equal(policy.writeDenial(path.join(elsewhere, 'gemini', 'notes.md'), opts), null);
 });
 
-test('a linked plugin folder named by CLAUDE_CONFIG_DIR or CODEX_HOME is protected at its real place', { skip: WIN }, (t) => {
+test('a linked plugin folder named by CLAUDE_CONFIG_DIR or CODEX_HOME is protected at its real place', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
     const { home, proj } = tmpHome(t);
     const elsewhere = tempDir(t, 'zn-dotfiles-');
@@ -463,7 +586,7 @@ test('Cursor preToolUse checks the file a write, delete or grep names, and fails
   assert.equal(noPath.output.permission, 'deny', 'a write whose path cannot be read is refused');
 });
 
-test('Cursor install: failClosed on beforeReadFile and beforeSubmitPrompt, and a matcher on preToolUse', { skip: process.platform === 'win32' }, (t) => {
+test('Cursor install: failClosed on beforeReadFile and beforeSubmitPrompt, and a matcher on preToolUse', { skip: process.platform === 'win32' && 'checks the POSIX sh launcher commands written for Cursor' }, (t) => {
   const { home, proj } = tmpHome(t);
   cursor.install({ home, scope: 'user', nodePath: process.execPath, runnerPath: '/opt/zn/runner.js' });
   const data = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'hooks.json'), 'utf8'));
@@ -499,7 +622,7 @@ test('OpenCode plugin: only known actions are acted on, and a project plugin nam
 
 /* ------------------------------ install files ------------------------------ */
 
-test('config files: a symlinked file is written through, its mode is kept, and bad content is refused', { skip: WIN }, (t) => {
+test('config files: a symlinked file is written through, its mode is kept, and bad content is refused', { skip: WIN && 'symbolic links need extra rights on Windows' }, (t) => {
   const dir = tempDir(t, 'zn-cfg-');
   const target = path.join(dir, 'real.json');
   const link = path.join(dir, 'link.json');

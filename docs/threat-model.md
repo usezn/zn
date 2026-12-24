@@ -4,6 +4,22 @@
 command you allowed still holds the value: scope it, and turn on your agent's
 sandbox.**
 
+## How to read this page
+
+Pick the line that matches what you came for:
+
+- **Understand the limits:** read
+  [What zn does not protect against](#what-zn-does-not-protect-against), then
+  [Design decisions and known limits](#design-decisions-and-known-limits).
+- **Check a claim:** find the scenario in the table under
+  [What zn protects against](#what-zn-protects-against), and see
+  [Failure behaviour](#failure-behaviour) for what happens when a part of zn
+  fails.
+- **Report a problem:** to see what was blocked and why, read
+  [Where do I see what was blocked?](faq.md#18-where-do-i-see-what-was-blocked)
+  in the FAQ. Report a security vulnerability privately, as described in
+  [SECURITY.md](../SECURITY.md#reporting-a-vulnerability).
+
 ## On this page
 
 - [What zn protects against](#what-zn-protects-against)
@@ -21,6 +37,7 @@ sandbox.**
 - [Malicious MCP servers](#malicious-mcp-servers)
 - [Protecting zn's own configuration](#protecting-zns-own-configuration)
 - [Opt-in features that send data or limit traffic](#opt-in-features-that-send-data-or-limit-traffic)
+- [Experimental read-only auto-allow (Claude Code)](#experimental-read-only-auto-allow-claude-code)
 - [Failure behaviour](#failure-behaviour)
 - [Design decisions and known limits](#design-decisions-and-known-limits)
 - [Next steps](#next-steps)
@@ -61,6 +78,7 @@ reads, command output, search results, MCP results and pasted prompts.
 | **Copies kept by the agent on your disk** | See below. |
 | **Restoring an old `secrets.age`, with or without its old `audit.jsonl`** | The log still verifies against the older checkpoint, so the check passes. Detecting it needs an anchor outside `~/.zn` (a Team upload of the log is one). |
 | **Records of the last minute if the vault process is killed** | The vault saves its checkpoint every minute and when it locks. Records written after the last save can be cut without notice if the process is killed before the next save. |
+| **Someone who can write to the decision log (`~/.zn/evidence.jsonl`) cuts its end off or rewrites it as a whole** | The log is chained with plain SHA-256 and has no key, so the check cannot tell. `evidence --verify` still passes after the log is cut at a record boundary, or after every record is changed and the chain is recomputed from the start; it catches a record changed or removed in the middle. The vault audit log is different: it is keyed and checkpointed. Mitigation: `evidence --verify` prints the record count and the tip hash; keep them somewhere else (a ticket, another machine) and compare later. An evidence pack carries the same tip hash in `chain.json`, and `evidence pack --check` re-checks a pack against its manifest, which is itself not signed. |
 | **A symbolic link or a Windows short name that points at a protected file** | The read checks for secret files read the text of a path; they do not look at the disk. A link such as `notes.txt` that points at `.env` or `~/.ssh/id_rsa`, or a short name such as `PROGRA~1`, is not recognised as the protected file. Keep secrets in the vault or outside the project folder. Only the protection of `~/.zn` and of the agents' own configuration files, described below, resolves links: the coding-agent hooks of the npm package follow them to the real path. |
 
 zn-gate is not a sandbox, and how much it sees depends on the agent (see
@@ -69,7 +87,7 @@ way to read a file. The point is that the agent's normal tools do not hand
 values to the model. The hooks also block the agent's file tools and shell
 commands from writing `~/.zn` and the agents' own hook and plugin settings:
 the files (`.claude/settings*.json`, `.codex/` files, `.cursor/hooks.json`, the
-OpenCode plugin and `opencode.json`, Antigravity's hook and settings files, ZCode's `config.json` and Gemini CLI's settings files;
+OpenCode plugin and `opencode.json`, Antigravity's hook, settings and MCP configuration files, ZCode's `config.json` and Gemini CLI's settings files;
 see "Google Antigravity" and "Experimental adapters" below) and the directories that hold them
 (`~/.claude`, `~/.codex`, `~/.cursor`, `~/.config/opencode`, the same in the
 project, and the locations `CODEX_HOME`, `OPENCODE_CONFIG`,
@@ -123,19 +141,22 @@ project). It adds a hook that runs before each tool call.
   allowed to read, still reaches the model, so keep secrets in the vault. A
   tool that names no command and no file path, or that zn does not
   recognise, is left to Antigravity's own rules (zn gives no opinion). A shell
-  or file tool whose command or file zn cannot read is refused. Antigravity does not document how it treats a hook that crashes
-  or times out, so zn cannot promise that such a call is blocked. If the Node.js
+  or file tool whose command or file zn cannot read is refused. Antigravity's documentation says a hook that fails to start, exits
+  non-zero, times out or prints invalid output is logged and ignored, so the call runs;
+  our October 2026 tests found every tool call denied, and we have not repeated them.
+  zn therefore answers every refusal of its own (an unreadable event, an internal error, a check that
+  runs out of time) with the deny printed and exit 0, which is the form the documentation asks for. If the Node.js
   zn was installed with is gone, zn's launcher script answers a deny with the
-  repair step instead (see [compat.md](compat.md)).
+  repair step instead, also with exit 0 (see [compat.md](compat.md)). This is checked in tests on macOS and Linux (the runner, the launcher script and the project guard); the Windows PowerShell scripts are written to exit 0 in the same way, but our tests do not run them. If zn cannot write its answer to stdout at all (for example the agent closed the pipe), no deny can be sent: zn then exits non-zero, and by the documentation Antigravity may let the call run, because it has no other block that zn could use.
 - **Which configuration files the agent cannot edit:** the rule described
   under "What zn does not protect against" (the hooks refuse writes to the
-  agents' hook and plugin settings) covers three Antigravity files:
-  `.agents/hooks.json` in a project, `~/.gemini/config/hooks.json`, and
-  `~/.gemini/antigravity-cli/settings.json`. The same limits as above apply:
+  agents' hook and plugin settings) covers these Antigravity files:
+  `.agents/hooks.json` in a project, `~/.gemini/config/hooks.json`,
+  `~/.gemini/antigravity-cli/settings.json`, and Antigravity's MCP configuration
+  (`.agents/mcp_config.json`, `~/.gemini/config/mcp_config.json` and
+  `~/.gemini/antigravity/mcp_config.json`). The same limits as above apply:
   a write the hooks cannot read as a word of the command is not seen.
-- **Not covered by that rule:** Antigravity's MCP configuration
-  (`.agents/mcp_config.json`, `~/.gemini/antigravity/mcp_config.json` and
-  `~/.gemini/config/mcp_config.json`), and the other files in a project's
+- **Not covered by that rule:** the other files in a project's
   `.agents` folder (rules and workflows). Only the folder itself, its
   `hooks.json` and changes to the folder's path are treated as protected.
   The directories `~/.gemini` and `~/.gemini/antigravity-cli` are not
@@ -285,8 +306,9 @@ prove it can read `~/.zn/run/session.key`.
   A separate operating-system identity for the broker, which would let the
   daemon tell zn-gate's own processes from the rest of your session, is not part
   of this release.
-- **Windows permissions are explicit.** The folders, the session key and the
-  pipe get an owner-only access list that the daemon reads back; see
+- **Windows permissions are explicit.** The folders and the session key get an
+  access list that zn sets with one entry, your account, and reads back. A list that is already there stays if it allows only your account, SYSTEM and administrators. The
+  pipe grants access to your account and to SYSTEM; see
   "Windows permissions are explicit" under "Design decisions and known limits".
 - **A vault started by an older zn-gate does not enforce any of this.**
   `zn unlock` restarts it, and `zn vault status` says when it is outdated. A
@@ -453,8 +475,8 @@ stop malware running as the same user (see above).
 
 `zn-gate connect` is the only way zn-gate keeps a cloud API key. It stores the key in the system keychain, or in the zn vault when there is no keychain, never in a file, after a person pastes it at a hidden prompt in their own terminal (the command refuses to run under an agent or without a terminal).
 
-- **What zn does:** the hooks refuse the direct ways for an agent to read the key: keychain queries for zn's own entries (by service, account or label) and `security dump-keychain`, interpreter code that names zn's entries with a keyring library or loads zn's own modules, and anything under `~/.zn`. The hooks also treat `zn-gate connect` and `zn-gate disconnect` as commands only the user may run. The vault does not give the zn-gate key to the hooks, the secrets broker or `zn run`. Like any secret in the vault or the system keychain, a program running as you can still read it, or use zn-gate's own code to send requests with it. With the key, such a program can analyze text on your quota or revoke the key; revoking it turns the cloud check off and zn-gate goes back to local rules. The key cannot read usage or manage other keys, and you can revoke it at usezn.com/api-keys. As one more cheap barrier, the hooks also refuse a command that loads zn-gate's own client or key modules, named by their `zn-gate/lib/client` path, to ask for the key. It does not look at a project's own `lib/client` or at a relative `./lib/client` inside zn-gate itself. It is only a barrier, and a command built from pieces at run time gets around it. The scrubber hides the key's format in what the agent sees. The marker in `~/.zn/config.json` holds no key and is not enough on its own: it records the last four characters of the key `connect` stored, and zn-gate uses the cloud only with a stored key that ends the same way, so a marker written by hand (without a stored key) leaves everything local. When the marker is what turned the cloud on, zn-gate uses only that stored key: a key in `ZN_API_KEY` or `--key` is used only together with `ZN_CLOUD=1`, as documented. The saved key is only ever sent to `https://api.usezn.com`, whatever `--url` or `ZN_API_URL` say. It is also held back while the environment could weaken the TLS check: `NODE_TLS_REJECT_UNAUTHORIZED=0`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `OPENSSL_CONF`, `NODE_DEBUG` (Node can then print the request headers, key included; any value counts), or `NODE_OPTIONS` (also with underscores in the option name, which Node accepts, such as `--tls_keylog`) with `--require`, `--import`, `-r`, `--use-openssl-ca`, `--tls-keylog` or `--inspect` (zn-gate then uses its local rules and says why). A key you give with `--key` or `ZN_API_KEY` is your own choice and is not held back. Certificates are not pinned, because the API's certificate rotates.
-- **What it does not stop:** like the vault key, the entry sits in the keychain under your user. A program the agent runs as you can still load it, through zn's own code or an OS keyring library written in a way the hook does not recognise (for example a command built from pieces at run time), as it can for any keychain entry (see above). `connect` only accepts a key limited to analyzing text (it cannot read usage or manage keys, and a full-access key is refused), so a copy can do little, and it can be revoked at usezn.com/api-keys.
+- **What zn does:** the hooks refuse the direct ways for an agent to read the key: keychain queries for zn's own entries (by service, account or label) and `security dump-keychain`, interpreter code that names zn's entries with a keyring library or loads zn's own modules, and anything under `~/.zn`. The hooks also treat `zn-gate connect` and `zn-gate disconnect` as commands only the user may run. The vault does not give the zn-gate key to the hooks, the secrets broker or `zn run`. Like any secret in the vault or the system keychain, a program running as you can still read it, or use zn-gate's own code to send requests with it. With the key, such a program can analyze text on your quota or revoke the key; revoking it turns the cloud check off and zn-gate goes back to local rules. The key cannot read usage or manage other keys, and you can revoke it at [the API keys page](https://usezn.com/api-keys/). As one more cheap barrier, the hooks also refuse a command that loads zn-gate's own client or key modules, named by their `zn-gate/lib/client` path, to ask for the key. It does not look at a project's own `lib/client` or at a relative `./lib/client` inside zn-gate itself. It is only a barrier, and a command built from pieces at run time gets around it. The scrubber hides the key's format in what the agent sees. The marker in `~/.zn/config.json` holds no key and is not enough on its own: it records the last four characters of the key `connect` stored, and zn-gate uses the cloud only with a stored key that ends the same way, so a marker written by hand (without a stored key) leaves everything local. When the marker is what turned the cloud on, zn-gate uses only that stored key: a key in `ZN_API_KEY` or `--key` is used only together with `ZN_CLOUD=1`, as documented. The saved key is only ever sent to `https://api.usezn.com`, whatever `--url` or `ZN_API_URL` say. It is also held back while the environment could weaken the TLS check: `NODE_TLS_REJECT_UNAUTHORIZED=0`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `OPENSSL_CONF`, `NODE_DEBUG` (Node can then print the request headers, key included; any value counts), or `NODE_OPTIONS` (also with underscores in the option name, which Node accepts, such as `--tls_keylog`) with `--require`, `--import`, `-r`, `--use-openssl-ca`, `--tls-keylog` or `--inspect` (zn-gate then uses its local rules and says why). A key you give with `--key` or `ZN_API_KEY` is your own choice and is not held back. Certificates are not pinned, because the API's certificate rotates.
+- **What it does not stop:** like the vault key, the entry sits in the keychain under your user. A program the agent runs as you can still load it, through zn's own code or an OS keyring library written in a way the hook does not recognise (for example a command built from pieces at run time), as it can for any keychain entry (see above). `connect` only accepts a key limited to analyzing text (it cannot read usage or manage keys, and a full-access key is refused), so a copy can do little, and it can be revoked at [the API keys page](https://usezn.com/api-keys/).
 
 ## Malicious MCP servers
 
@@ -471,9 +493,10 @@ Run servers you do not trust in a sandbox or a container, and review a server be
 
 zn tries to stop the agent from turning zn off, but the boundary is your operating-system user:
 
-- **Hook files.** The hooks refuse agent writes to `~/.zn` and to the agents' own hook and plugin settings (see [What zn does not protect against](#what-zn-does-not-protect-against)). The hook launcher in `~/.zn/hooks` also checks a SHA-256 list of the installed package files (the code and JSON under `lib/`, `package.json` and `bin/cli.js`) as the hook loads them. The list does not cover the launcher itself, the Node.js binary, files the package reads as data or loads with `import()`, or the inline PowerShell hooks on Windows, and if the list could not be made at install time only the main hook file is checked. Any program running as your user that can write to `~/.zn` can change all of this.
+- **Hook files.** The hooks refuse agent writes to `~/.zn` and to the agents' own hook and plugin settings (see [What zn does not protect against](#what-zn-does-not-protect-against)). The hook launcher in `~/.zn/hooks` also checks a SHA-256 list of the installed package files (the code and JSON under `lib/`, `package.json` and `bin/cli.js`) as the hook loads them. The list does not cover the launcher itself, the Node.js binary, or files the package reads as data or loads with `import()`, and if the list could not be made at install time only the main hook file is checked. The inline PowerShell hooks on Windows check the SHA-256 of the main hook file only (the command line has no room for the list), read once for the check and again by Node.js to run it, and run nothing they find on the PATH: when the recorded Node.js or hook file is gone or changed, the call is blocked until `zn hooks install` runs again. Node.js runs code from its compile cache in place of the source the list checks, so the hook uses the cache only in `~/.zn/cache/compile` of the account's own home (never a folder named by `ZN_HOME`, `HOME` or `NODE_COMPILE_CACHE`, which the launchers remove), and only when that folder and `~/.zn/cache` are yours with mode 0700 and every entry in it is yours and closed to writes by others; otherwise the hook runs without it. Any program running as your user that can write to `~/.zn` can change all of this.
 - **Settings that change during a session (Claude Code).** The `ConfigChange` hook blocks a change to the project settings file when it adds a critical `zn audit` finding, and a skill file that now holds hidden text. A change with a finding below critical (for example a hook that sends each event to a remote address), a change to your local or user settings, a skill file over 1 MiB and `.mcp.json` are not blocked. See [compat.md](compat.md#settings-skills-and-instruction-files-that-change-in-claude-code).
 - **Instruction files.** The `InstructionsLoaded` hook cannot hold a `CLAUDE.md` or rules file back. It only records a notice in the decision log when the file holds text trying to instruct the agent.
+- **Signed instruction files (opt-in, off by default).** When the check is on it only warns: it cannot stop an agent from reading or changing a file, it checks at most 64 files per run (your user-level files first) and warns when files are left out or are over 1 MiB, and it does not judge signatures itself: cosign does, and zn runs only a `cosign` from a system folder on `PATH` that your account cannot change, or the one you name in `instructionSignatureCosign` (a `cosign` in a user folder such as `~/go/bin` needs that setting). A `cosign` inside the project or session folder, a subfolder of it, or the folder of the checked file is never run (a folder that is the file system root, your home folder or a folder above it does not count as such a folder). A file that has a signature is reported as not verified when no usable cosign is found. Removing a signature while the file stays the same is not reported. See [Signed instruction and memory files](signed-instruction-files.md).
 - **The audit baseline.** `zn audit --approve` records the project's executable configuration (MCP servers, hooks, endpoints, permissions, install scripts) and asks a person to confirm it. Later runs report any change as `ZNA023`. The baseline is checked only when someone runs `zn audit`, and it lives in the zn folder, so an environment that points zn at another folder does not find it.
 
 ## Opt-in features that send data or limit traffic
@@ -483,6 +506,18 @@ Three features are off by default. Each one helps in a narrow case and has limit
 - **Cloud check of tool output (Claude Code).** After `zn-gate connect` and `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`, a sample of each web, MCP and shell result (at most 16 KiB: the first 12 KiB and the last 4 KiB) goes to `api.usezn.com` to look for hidden instructions aimed at the agent. It protects against instructions the local rules miss. It does not see the middle of a long result, it never blocks or changes the output (it only adds a note), and a failed call adds nothing. Secrets zn-gate detects and listed personal data are replaced before sending, but names, postal addresses, IP addresses, usernames and secrets it does not recognize are sent as written. See [What runs locally and what goes to the API](local-checks-and-api-data.md).
 - **Online package check.** In online mode, zn-gate asks the public registry whether a package name exists and when it was first published, so it can flag a made-up name or a very new package. It sends only the package name, and only for a plain install command. It does not look inside the package, a name that exists and is older than the limit passes, and an install it cannot read as a plain install is not looked up. See [Packages your agent installs](package-install-check.md).
 - **`zn run --egress-allow`.** The command can reach only the listed hosts over HTTP(S), through a local proxy. It covers tools that honour the proxy variables. Programs that ignore them, raw sockets, DNS lookups by the program and a command that unsets the variables are not covered, and an allowed host is trusted with whatever is sent to it. See [Keep secrets out of your agent](secrets.md#egress-allowlist-for-zn-run).
+
+## Experimental read-only auto-allow (Claude Code)
+
+An optional setting lets zn-gate answer "yes" to a small set of Bash commands that only read inside your project, so Claude Code asks you less. See [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md) for the full list.
+
+- **What it covers.** Plain calls of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep` and `echo`, written with their full system path, on macOS and Linux, in Claude Code only. It is off by default and only `hooks.autoAllow: true` in your own `~/.zn/config.json` turns it on; a project file, an environment variable or the agent cannot.
+- **What it does not do.** It never blocks and never changes a command, and it never skips zn-gate's normal `PreToolUse` checks: the call must pass them with nothing to report before any "yes" is given. What a command prints is still scrubbed by the `PostToolUse` hook as usual.
+- **Known limits.**
+  - Content readers (`cat`, `head`, `tail`, `diff`, `grep`) read only files with an ordinary name or extension. Names that look like credentials, keys, settings, dumps or backups ask, but the check judges names, not contents: a secret in a file with a harmless name can be printed.
+  - `ls` shows names and sizes without reading content, so only the protected-name check applies to it.
+  - A hard link inside the project to a file outside it asks, because that file has more than one link. A link created or changed between the check and the run is not seen: low risk.
+  - A session started in your home folder or a folder above it asks for everything.
 
 ## Failure behaviour
 
@@ -502,8 +537,15 @@ Three features are off by default. Each one helps in a narrow case and has limit
   post-tool check answers before that. It has its own deadline for each agent
   (the hook timeout zn installs minus 5 seconds: 10 s for Claude Code and
   Copilot, 15 s for OpenCode, 25 s for Codex and Cursor) and these limits per
-  output: 8 MiB of text, 1,000 different secret values, and 32 MiB read from
-  stdin. When a limit is reached, the part zn did not check is replaced by a
+  output: 8 MiB of plain text, 1,000 different secret values, and 32 MiB read
+  from stdin. Text that takes longer to check reaches the first limit sooner:
+  about 5 MiB of a normal colored log, about 1 MiB of text that has both
+  terminal color codes and JSON escapes, and less when a colored text has
+  invisible characters (some emoji do) or when the text is mostly color codes or
+  mostly values to mask. In a result made of many strings each one counts as at
+  least 80 characters more than it has, and an MCP result with more than 100,000
+  values is withheld whole.
+  When a limit is reached, the part zn did not check is replaced by a
   fixed notice ("output withheld because it is too large to check for secrets
   in time") through the agent's own way of replacing output, and the agent is
   told to ask for a smaller output. It is not passed on and it is not a plain
@@ -554,6 +596,27 @@ Three features are off by default. Each one helps in a narrow case and has limit
   `node_modules` folder, and trusts nothing it cannot resolve. The comparison is by path text after the links are followed, so a program
   reached through an 8.3 short name of the project folder is not recognised as inside it. A user install (`zn hooks install <agent>` without `--project`) names its
   Node.js and runner by full path and is not affected.
+- **Which files a `find` command can reach.** The agent hooks work out whether a `find` can match zn's own files in `~/.zn`,
+  and refuse one that would delete or change them, or read the vault's key files by name. To do that, zn looks at the disk to
+  see where the links in the starting folder lead, and lists one folder when the start has a wildcard, so a network folder
+  that does not answer can delay the hook. The check reads the text of a command before it runs, so it cannot decide every
+  case. These are decided by the other rules only:
+  - a `find` whose starting folder zn cannot work out from the text, such as an unknown variable, or a folder entered with
+    `cd -` or through a wildcard that names a link, unless the command names zn's files;
+  - a list of files that is saved to a file and used by a later command or by a script;
+  - reading: it is refused only when the command plainly names the vault's key files, so a `find` that prints other files of
+    zn, or every file it matches, is allowed, like a recursive `grep`;
+  - a `find` told to follow links, when a link below its starting folder leads to `~/.zn`;
+  - a path to zn's files written in a form that the hooks do not recognise in other commands either;
+  - a path to zn's files that the text only shows in parts, which a function or another program such as `sed` puts together;
+  - a path that does not spell out the name `.zn` after a part zn cannot work out, such as a wildcard after a variable;
+  - a program other than `sudo`, `env` and `doas` that changes the working folder before it runs `find`;
+  - a program that changes the working folder before it runs a shell or another command, other than `env -C` written plainly;
+  - a variable without quotes given as the value of a `find` option, which could hold more options;
+  - a command that hides the word `find`, `cd` or the name of the shell, for example behind an alias, a variable or a pattern in a path, or that reaches a
+    shell as text: through a here-string, through `echo`, or with its folder in the parameters of `sh -c`;
+  - other tools that search or synchronise folders, such as `fd`, `locate` or `rsync --delete`.
+- **Auto-allow refuses when the agent's settings set startup variables.** The experimental auto-allow of read-only `Bash` commands runs a program by its full system path, but a variable such as `LD_PRELOAD`, `BASH_ENV` or `NODE_OPTIONS` in the `env` of the account's or the project's Claude Code settings would still change how that program starts. When any of those settings files (the account's, and `.claude/settings.json` and `.claude/settings.local.json` in the session folder or above it) names such a variable, or cannot be read or parsed, zn gives no answer and Claude Code asks as it always does. The values are not judged.
 - **A preloaded library cannot be undone by the hook (accepted limit).** `LD_PRELOAD`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES` and the
   other loader variables listed in `lib/loader-env.js` make the dynamic loader load a library into the shell that runs a hook
   launcher before its first line, so the launcher cannot remove them in time. When one of them is set the launcher, and the
@@ -562,6 +625,15 @@ Three features are off by default. Each one helps in a narrow case and has limit
   runs in the shell only. Code that already runs in that shell can still change what the shell prints, or clear the variable
   before the check, so the block narrows the window and does not make a hostile agent environment safe. Whoever can set the
   environment of the agent can already run code as the user; this is accepted, not solved.
+- **Shell start variables when sh is bash.** Where `/bin/sh` is bash (Amazon Linux, the RHEL family, Arch, Git Bash on Windows),
+  `SHELLOPTS=xtrace` with a `PS4` holding `$(...)` runs a command when the shell starts, and `BASH_FUNC_<name>%%` replaces a command
+  of the script with a function from the environment. The static launcher (Claude Code and ZCode on Linux) removes `SHELLOPTS`,
+  `BASHOPTS`, `PS4`, `BASH_XTRACEFD` and every `BASH_FUNC_*` name before the shell starts. The sh launcher removes the exported
+  functions before its first command and, when a trace was on from the start (a `PS4` command may already have run), refuses to
+  answer and blocks, as for a preloaded library. Where the agent starts the hook through its own shell (the other agents, project
+  installs and the managed configuration), that shell has already started with these variables: the same accepted limit as above.
+  The launchers also remove `GIT_*`, `NODE_ICU_DATA`, `NODE_REDIRECT_WARNINGS`, `NODE_PRESERVE_SYMLINKS(_MAIN)` and `OPENSSL_MODULES`,
+  and the git the hook runs never gets a `GIT_*` variable from the environment of the agent.
 - **Some loader variables stop the shell before the script runs (closed on Linux for Claude Code and ZCode, accepted limit for the
   others).** With `LD_TRACE_LOADED_OBJECTS` (any value, also `0` or empty) or `LD_DEBUG` naming `help` set in the environment
   of the agent, the glibc dynamic loader prints its output and exits with status 0 before the first line of any dynamically
@@ -616,10 +688,10 @@ Three features are off by default. Each one helps in a narrow case and has limit
     defined by an earlier command of a persistent shell, or an untrusted `PATH` can replace `echo`, `printf` or `cat` after the
     check. Any other program whose command text names such a file (an interpreter with `-c` or `-e`, `awk`, `sed 'w file'`,
     `curl -o`, `iwr -OutFile`, an unknown tool) is refused too, unless it is one of these: a read-only command (`cat`, `head`, `tail`, `more`, `grep`, `egrep`, `fgrep`, `rg`, `ls`, `stat`, `wc`, `diff`, `file`, `bat`, `jq`, `type`, `gc`, `Get-Content`, `Select-String`, `findstr`, `dir`, `pwd`, `echo`); a metadata-only or print-only command (`touch`, `test`, `[`, `[[`, `rm`, `rmdir`, `del`, `erase`, `Remove-Item`, `cd`, `pushd`, `popd`, `chdir`, `Set-Location`, `sl`, `Write-Output`, `Write-Host`, `Join-Path`, `date`, `true`, `false`, `whoami`, `hostname`, `uname`, `id`, `basename`, `dirname`, `printf`, `seq`, `expr`, `realpath`, `readlink`); a shell (`sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `ash`, `powershell`, `pwsh`, `cmd`) whose inner code is checked on its own; or a git step that reads or only changes the index or the history (`status`, `diff`, `log`, `show`, `ls-files`, `check-ignore`, `blame`, `rev-parse`, `add`, `commit`, `rm --cached`; not with `--output`). `git checkout`, `git restore`, `git reset` and `git stash` write stored content into the file and are refused, and so is every other program. Use the editor tool (Write, Edit, a
-    patch) instead; zn checks what it writes on the real text. Reads of the file are not affected.
+    patch) instead; zn checks what it writes on the real text. Reads of the file are not affected. A word that starts with a backslash (`\.env`, as for a Windows root or a network share) is refused whatever the command is, read-only ones included, because zn cannot follow such a path; an unquoted backslash inside the word (`.e\nv`) is removed by the shell, so zn judges the word as `.env`.
     Every write to such a file through the agent's own editor tool or a patch is judged on the
     file it would leave: zn applies the edit or patch to the file on disk, reads white space and line breaks around `=` or `:` and
-    names split by quotes or a backslash as the assignment they are, and refuses the write when it cannot work out the resulting file. A tool zn does not know is read under any key down to 6 levels of nesting by Claude Code, Gemini CLI, Antigravity, ZCode and GitHub Copilot CLI, and a call nested deeper is refused. OpenCode treats such a tool as an MCP call, and Codex CLI and Cursor never send one to the hook (their hook matchers pass only Bash, `apply_patch` and MCP calls, and for Cursor Grep, Write and Delete). The number of objects is capped at 500, and a larger call refused, only in the path scans of Claude Code, Gemini CLI, Antigravity, ZCode and Copilot CLI, so a wide call never runs unchecked. A call that names such a file without giving the file it leaves (a copy, move, rename, link or a tool zn does not know) is refused whatever the tool is called. Any MCP tool call that names such a file is refused outright, with or without a body, and zn does not read an MCP body for it: a tool name proves nothing, because a custom MCP server can call an append `write_file` or a writing tool `read_file`, so no MCP tool counts as a whole-file write, an edit or a read-only tool. Change the file with the agent's own file tools and read it with the agent's own read tool. The result of a call is known only for the agent's own write and edit tools and patches (the full resulting file is rebuilt); an unknown tool that sends a body or an edit is refused too. The agents' own read tools (Claude Code `Read`, Gemini CLI and Antigravity `read_file`, Copilot `view`, OpenCode `read`) are plain reads and are not affected.
+    names split by quotes or a backslash as the assignment they are, and refuses the write when it cannot work out the resulting file. A tool zn does not know is read under any key down to 6 levels of nesting by Claude Code, Gemini CLI, Antigravity, ZCode and GitHub Copilot CLI, and a call nested deeper is refused. OpenCode treats such a tool as an MCP call, and Codex CLI and Cursor never send one to the hook (their hook matchers pass only Bash, `apply_patch` and MCP calls, and for Cursor Grep, Write and Delete). The number of objects is capped at 500, and a larger call refused, only in the path scans of Claude Code, Gemini CLI, Antigravity, ZCode and Copilot CLI, so a wide call never runs unchecked. A call that names such a file without giving the file it leaves (a copy, move, rename, link or a tool zn does not know) is refused whatever the tool is called. Any MCP tool call that names such a file is refused outright, with or without a body, and the body of an MCP call never makes it pass (zn may read it only to choose the message): a tool name proves nothing, because a custom MCP server can call an append `write_file` or a writing tool `read_file`, so no MCP tool counts as a whole-file write, an edit or a read-only tool. Change the file with the agent's own file tools and read it with the agent's own read tool. The result of a call is known only for the agent's own write and edit tools and patches (the full resulting file is rebuilt); an unknown tool that sends a body or an edit is refused too. The agents' own read tools (Claude Code `Read`, Gemini CLI and Antigravity `read_file`, Copilot `view`, OpenCode `read`) are plain reads and are not affected.
     `help` counts wherever it stands in the value as a separate word, also after a slash, a bracket or
     a backslash (`LD_DEBUG=libs/,help`), so no value is read shorter than glibc reads it. The agents' own settings files (`.claude/settings*.json`,
     `.codex/`, `.gemini/settings.json`) were already refused to every write. This cannot cover a file that a program writes
@@ -632,6 +704,15 @@ Three features are off by default. Each one helps in a narrow case and has limit
     print (`LD_DEBUG` without `help`, `LD_DEBUG_OUTPUT`, `LD_SHOW_AUXV`, `LD_VERBOSE`, `LD_WARN`) let the script run. The static
     launcher refuses `LD_DEBUG` with any value and `LD_DEBUG_OUTPUT` like a preload variable, and removes the others; the `_FMT1`, `_FMT2` and `_ALL` forms of the trace variable act only with
     FreeBSD's loader.
+- **A .NET profiler loads a DLL into the Windows hooks (accepted limit, Windows).** With `COR_ENABLE_PROFILING=1` and
+  `COR_PROFILER` / `COR_PROFILER_PATH` in the environment of the agent, .NET Framework loads that DLL into `powershell.exe`,
+  which runs every zn hook on Windows, before the first line of the hook script, so the DLL can answer for the hook (the
+  Windows twin of `LD_PRELOAD`). With `COR_ENABLE_PROFILING=1` set, the Windows hook scripts (the hook launcher and the
+  project guard) do not start the hook and answer with the agent's block, or its warning for an event it cannot block. Like
+  the refusal on Linux this narrows the path, it does not close it: the DLL is already loaded when the script checks, and
+  could change the answer. `zn audit` reports a project that turns it on for the agent (`CORECLR_ENABLE_PROFILING` and the
+  .NET 11 name `DOTNET_ENABLE_PROFILING` too) as critical. Whoever can set the environment of the agent can already run code
+  of their own in it, so this gives no new power; it only needs no file.
 - **Library search paths are removed, not refused.** `LD_LIBRARY_PATH`, the `DYLD_*_PATH` variables and the other
   library path variables of `lib/loader-env.js` do not block the hook, because many setups need them (GPU drivers, vendor
   tools). The launcher removes them for the hook it starts. A library placed in such a folder can still be loaded by the shell
@@ -654,12 +735,14 @@ Three features are off by default. Each one helps in a narrow case and has limit
   tracks. Restoring a value in a tracked file that already contains it is not
   supported: the token stays.
 - **Windows permissions are explicit.** The vault folders (`~/.zn` or
-  `ZN_HOME`, `vault\`, `run\`) get a protected access list with one allow entry
-  for your account and nothing inherited, and `session.key` the same. Node
+  `ZN_HOME`, `vault\`, `run\`) get a protected access list, set with one allow entry
+  for your account and nothing inherited, and `session.key` the same. A list
+  that is already there is kept if it allows only your account, SYSTEM and the
+  Administrators group. Node
   cannot give a named pipe a security descriptor when it creates one, so right
   after the daemon starts listening it sets one for the pipe (your account and
-  SYSTEM only). Each list is read back and checked (owner, no entry for anyone
-  else); if any of them cannot be set or verified, for example on a folder you
+  SYSTEM only). Each list is read back and checked (owner, no allow entry for
+  anyone except those three); if any of them cannot be set or verified, for example on a folder you
   cannot change permissions on or one that another account created, the vault
   does not start and says why. Administrators can still take ownership of a
   file, as on any Windows system. On top of that, every connection

@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compare, plan, stagedPlan, verify } from './npm-dist-tag-plan.mjs';
+import { compare, parse, plan, stagedPlan, verify } from './npm-dist-tag-plan.mjs';
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'npm-dist-tag-plan.mjs');
 
@@ -175,4 +175,35 @@ test('verify accepts the plain string npm prints when a package has one version'
 test('stagedPlan checks the commit only, not which job wrote the plan', () => {
   const saved = { version: '1.14.1', tag: 'latest', latest_before: '1.14.0', sha: 'a'.repeat(40) };
   assert.deepEqual(stagedPlan('1.14.1', { ...saved, job: 'other' }, 'a'.repeat(40)), { tag: 'latest', latestBefore: '1.14.0' });
+});
+
+test('a prerelease whose dist-tag is empty or whose latest is invalid fails closed', () => {
+  assert.throws(() => plan('1.14.0-rc.1', { latest: '1.13.1', next: '' }), /dist-tag next points to an invalid version/);
+  assert.throws(() => plan('1.14.0-rc.1', { latest: 'garbage' }), /latest points to an invalid version/);
+  assert.throws(() => plan('1.14.0-beta.1', { latest: '1.13.1', beta: 'x' }), /invalid version/);
+});
+
+test('numeric prerelease identifiers sort below text ones, and a shorter identifier list sorts first', () => {
+  assert.equal(compare('1.0.0-1', '1.0.0-alpha'), -1);
+  assert.equal(compare('1.0.0-alpha', '1.0.0-1'), 1);
+  assert.equal(compare('1.0.0-rc', '1.0.0-rc.1'), -1);
+  assert.equal(compare('1.0.0-rc.1', '1.0.0-rc'), 1);
+});
+
+test('a version with a leading zero in a number is not valid semver', () => {
+  assert.equal(parse('01.2.0'), null);
+  assert.equal(parse('1.02.0'), null);
+  assert.equal(parse('1.2.03'), null);
+  assert.equal(parse('1.2.0-01'), null);
+  assert.throws(() => plan('1.02.0', { latest: '1.01.0' }), /not a valid semver/);
+});
+
+test('the published versions must be strings only, and the plan command takes no extra argument', () => {
+  assert.throws(() => verify('1.14.1', 'latest', '1.14.0', { latest: '1.14.1' }, ['1.14.1', 5]), /not a list/);
+  const dir = mkdtempSync(path.join(tmpdir(), 'dist-tag-'));
+  const f = path.join(dir, 'tags.json');
+  writeFileSync(f, JSON.stringify({ latest: '1.13.1' }));
+  const extra = spawnSync(process.execPath, [script, 'plan', '1.14.0', f, path.join(dir, 'p.json'), 'a'.repeat(40), 'extra'], { encoding: 'utf8' });
+  assert.equal(extra.status, 1);
+  assert.match(extra.stderr, /usage:/);
 });

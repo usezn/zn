@@ -52,7 +52,7 @@ function machine() {
       return fn();
     },
   };
-  const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit: (r) => audit.push(r), confirmOutOfBand: async () => {} });
+  const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit: (...r) => audit.push(...r), confirmOutOfBand: async () => {} });
   /* Runs fn just before the nth serialised section from now. */
   const before = (n, fn) => { gate.count = 0; gate.at = n; gate.fn = fn; gate.fired = false; };
   return { o, audit, secrets, auditFile, gate, before };

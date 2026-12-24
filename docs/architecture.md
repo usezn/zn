@@ -39,7 +39,14 @@ Here is one tool call from the agent to the answer, using only what is described
 6. The model sees the cleaned output, with a marker or `[REDACTED_...]` text in place of any removed value, and gives its answer.
 7. Each assessment is recorded in the hash-chained decision log at `~/.zn/evidence.jsonl`.
 
-All of these checks use the local engine. Tool arguments never leave the machine, and neither does tool output, except in one opt-in case: if you ran `zn-gate connect` and also set `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json` (off by default, also if you already connected), the Claude Code hook sends a capped sample of web, MCP and shell results with secrets and personal data (email addresses, phone numbers, IBANs and card numbers) removed to the cloud classifier. Otherwise nothing from tool output is sent. See [Key Architectural Principles](#key-architectural-principles) for the details.
+All of these checks use the local engine. Tool arguments never leave the machine. Tool output does not leave it either, except in one opt-in case.
+
+That case needs both of these:
+
+- You ran `zn-gate connect`.
+- You set `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`. This setting is off by default, also if you already connected.
+
+Then the Claude Code hook sends a capped sample of web, MCP and shell results to the cloud classifier. Secrets and personal data (email addresses, phone numbers, IBANs and card numbers) are removed from that sample. Otherwise nothing from tool output is sent. See [Key Architectural Principles](#key-architectural-principles) for the details.
 
 ## How it attaches to your agent
 
@@ -72,16 +79,37 @@ What goes where on your machine, and what can leave it:
 ## Key Architectural Principles
 
 1. **Minimal Dependencies:**
-   `zn-gate-py` (PyPI) uses the Python standard library only. `zn-gate` (npm) has no runtime dependencies except `age-encryption` (and its `@noble`/`@scure` dependencies) for the secret vault, bundled in the npm package at the versions pinned in `package-lock.json`. No native compilation.
+   `zn-gate-py` (PyPI) uses the Python standard library only. `zn-gate` (npm) has no runtime dependencies except `age-encryption` (and its `@noble`/`@scure` dependencies) for the secret vault, bundled in the npm package at the versions pinned in `package-lock.json`. Installing never compiles anything: the npm package includes small prebuilt static launcher binaries for Linux x64 and arm64 that start the hook quickly, and everything else is JavaScript.
 
 2. **Deterministic Local Fast Path:**
    Local evaluation uses compiled regular expressions, homoglyph normalization, and a 2048-entry LRU cache. Measured latencies by input size, with hardware and the script to reproduce them, are in the [npm package README](../packages/zn-gate/README.md#performance-local-rules-engine-no-network).
 
 3. **Optional Cloud Second Opinion (opt-in):**
-   Two things can query the cloud classifier: prompt analysis (`analyze()`), and, only with the separate tool-output opt-in described below, the Claude Code hook for tool output. Prompt analysis runs when `ZN_API_KEY` and `ZN_CLOUD=1` are set, or the user ran `zn-gate connect`; the tool-output hook is off by default and runs only after `zn-gate connect` and with `hooks.cloudCheckToolOutput: true` in the user's own `~/.zn/config.json`. That setting and the connect record are read from the `.zn` folder in the home folder of the operating-system account (`os.userInfo()`), not from `HOME`, `USERPROFILE` or `ZN_HOME`, and the path stays off when those point zn-gate elsewhere or the system reports no home folder, because a project can set environment variables for the agent (`ZN_LOCAL_ONLY=true` overrides both). Attacks caught by the local rules are blocked in-process first, and the text is secret-redacted locally before it is sent (personal data, and a secret zn-gate does not recognize, is not removed). If the cloud call fails, the local result stands (`fallback: true`) and nothing is blocked because of it. Tool arguments and tool descriptions never leave the machine. Tool output stays local too, except that the Claude Code hook, when the user ran `zn-gate connect` and turned that path on, also sends a sample of at most 16 KiB, counted in bytes of UTF-8 text (the first 12 KiB and the last 4 KiB), of each web, MCP or shell result after the same secret redaction and with email addresses, phone numbers, IBANs and card numbers replaced, and a failed call changes nothing (an answer with a verdict that is neither allow nor block adds the same note; removing the setting or setting it to false turns that off).
+   Two things can query the cloud classifier:
+
+   - prompt analysis (`analyze()`)
+   - the Claude Code hook for tool output, only with the separate tool-output opt-in described below
+
+   Prompt analysis runs when `ZN_API_KEY` and `ZN_CLOUD=1` are set, or the user ran `zn-gate connect`.
+
+   The tool-output hook is off by default. It runs only after `zn-gate connect` and with `hooks.cloudCheckToolOutput: true` in the user's own `~/.zn/config.json`.
+
+   That setting and the connect record are read from the `.zn` folder in the home folder of the operating-system account (`os.userInfo()`). They are not read from `HOME`, `USERPROFILE` or `ZN_HOME`. The path stays off when those point zn-gate elsewhere or the system reports no home folder. The reason is that a project can set environment variables for the agent. `ZN_LOCAL_ONLY=true` overrides both.
+
+   Attacks caught by the local rules are blocked in-process first. The text is secret-redacted locally before it is sent. Personal data, and a secret zn-gate does not recognize, is not removed.
+
+   If the cloud call fails, the local result stands (`fallback: true`) and nothing is blocked because of it.
+
+   Tool arguments and tool descriptions never leave the machine. Tool output stays local too, with one exception. When the user ran `zn-gate connect` and turned that path on, the Claude Code hook also sends a sample of each web, MCP or shell result:
+
+   - The sample is at most 16 KiB, counted in bytes of UTF-8 text: the first 12 KiB and the last 4 KiB.
+   - It gets the same secret redaction first.
+   - Email addresses, phone numbers, IBANs and card numbers are replaced.
+
+   A failed call changes nothing. An answer with a verdict that is neither allow nor block adds the same note. Removing the setting or setting it to false turns that off.
 
 4. **Hash-Chained Local Decision Log:**
-   Each recorded assessment is hashed with SHA-256 and chained into `~/.zn/evidence.jsonl`, with canonical JSON in both the Node and Python implementations. The chain detects accidental or partial edits; it is not tamper-proof against someone with write access to the file, who can recompute it.
+   Each recorded assessment is hashed with SHA-256 and chained into `~/.zn/evidence.jsonl`, with canonical JSON in both the Node and Python implementations. The chain detects accidental or partial edits; it is not tamper-proof against someone with write access to the file, who can recompute it. `evidence --verify` prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole.
 
 See also: [What leaves your machine](../README.md#what-leaves-your-machine), the [threat model](threat-model.md) and the [glossary](glossary.md).
 
@@ -144,3 +172,18 @@ To check the whole chain, run `zn-gate evidence --verify`. It ends with exit cod
 - [zn-gate reach](reach.md): see on one screen what your coding agents can reach.
 - [See what zn-gate did this week](report.md): read the weekly `zn-gate report`.
 - [Remove zn-gate](uninstall.md): uninstall in one step or piece by piece.
+
+## Where each piece is described
+
+Each piece on this page, what it does, and the page that goes deeper:
+
+| Piece | What it does | Read more |
+|---|---|---|
+| Rules engine | Checks prompts, tool arguments, tool output and MCP tool descriptions. | [`analyze`](cli.md#analyze), [Threat model](threat-model.md) |
+| Scrubber | Replaces the secrets it recognises and detects personal data. | [Network requests that carry personal data](egress-check.md), [Secrets](secrets.md) |
+| Encrypted vault | Keeps the real values of your secrets on your machine. | [Secrets and the vault](cli.md#secrets-and-the-vault), [`run`](cli.md#run) |
+| Hash-chained decision log | Records each assessment in `~/.zn/evidence.jsonl`. | [`evidence`](cli.md#evidence) |
+| Local hooks | Registers zn-gate's hooks, so it also sees the agent's built-in tools. | [`hooks`](cli.md#hooks), [Check that it works](check.md), [zn-gate reach](reach.md) |
+| MCP server and `shield` | Offers its checks as MCP tools and can wrap your other MCP servers. | [`shield`](cli.md#shield), [Editors and coding agents](editors/README.md) |
+| Library | Runs the same checks inside your own code. | [API reference](api-reference.md) |
+| Optional cloud second opinion | Sends prompts with detected secrets removed to the cloud classifier, only when you turn it on. | [What runs locally and what goes to the API](local-checks-and-api-data.md) |

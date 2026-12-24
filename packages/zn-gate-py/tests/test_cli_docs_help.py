@@ -58,5 +58,21 @@ class TestDocumentedCommandsHelp(unittest.TestCase):
                 self.assertTrue(proc.stdout.strip())
 
 
+    def test_every_documented_command_answers_help_on_stdout_with_exit_0(self):
+        # Commands that live only in the npm package point to it: a help request
+        # still gets that answer on stdout with exit code 0, not an error.
+        with open(_DOC, encoding="utf-8") as fh:
+            text = fh.read()
+        commands = sorted(set(re.findall(r"^#{3,4} `([a-z][a-z0-9 -]*)`\s*$", text, re.M)))
+        self.assertGreater(len(commands), 30)
+        for name in commands:
+            for flag in ("--help", "-h"):
+                with self.subTest(command=name, flag=flag):
+                    proc = _zn(*name.split(), flag)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertTrue(proc.stdout.strip())
+                    self.assertEqual(proc.stderr, "")
+
+
 if __name__ == "__main__":
     unittest.main()

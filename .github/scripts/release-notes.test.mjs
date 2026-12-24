@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cutAtBullet, GITHUB_LIMIT, releaseNotes, section, without } from './release-notes.mjs';
+import { cutAtBullet, GITHUB_LIMIT, LIMIT, releaseNotes, section, without } from './release-notes.mjs';
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'release-notes.mjs');
 const opts = { version: '2.0.0', tag: 'v2.0.0', repo: 'usezn/zn' };
@@ -92,4 +92,61 @@ test('CLI prints the notes, warns when shortened and fails without a section', (
   assert.match(missing.stderr, /::error::No section for 9\.9\.9/);
   const usage = spawnSync(process.execPath, [script, '--version', '2.0.0'], { encoding: 'utf8' });
   assert.equal(usage.status, 2);
+  const noRepo = spawnSync(process.execPath, [script, '--version', '2.0.0', '--tag', 'v2.0.0', '--changelog', file], { encoding: 'utf8' });
+  assert.equal(noRepo.status, 2);
+  assert.match(noRepo.stderr, /usage:/);
+});
+
+test('the GitHub limit and the margin below it are fixed values', () => {
+  assert.equal(GITHUB_LIMIT, 125000);
+  assert.equal(LIMIT, GITHUB_LIMIT - 5000);
+});
+
+test('a version is matched exactly, not as the start of a longer one', () => {
+  const text = '# Changelog\n\n## [2.0.0-rc.1] - 2026-10-01\n\n### Added\n- Release candidate.\n\n## [2.0.0] - 2026-11-03\n\n### Added\n- Final.\n';
+  assert.match(section(text, '2.0.0'), /- Final\./);
+  assert.doesNotMatch(section(text, '2.0.0'), /Release candidate/);
+});
+
+test('a changelog with Windows line endings gives notes with plain line endings', () => {
+  const { notes } = releaseNotes(changelog(2).replace(/\n/g, '\r\n'), opts);
+  assert.doesNotMatch(notes, /\r/);
+  assert.match(notes, /### Security/);
+  assert.match(notes, /fixed 1:/);
+});
+
+test('a version heading with no text under it is refused', () => {
+  assert.throws(() => releaseNotes('## [2.0.0] - 2026-11-03\n\n## [1.9.0] - 2026-10-20\n\n- old\n', opts), /No section for 2\.0\.0/);
+});
+
+test('a cut keeps the text within the limit: the bullet that does not fit is dropped', () => {
+  assert.equal(cutAtBullet('### A\n- one\n- two', 16), '### A\n- one');
+  assert.equal(cutAtBullet('### A\n- one\n- two', 17), '### A\n- one\n- two');
+});
+
+test('text within the limit is returned unchanged, trailing blank lines included', () => {
+  assert.equal(cutAtBullet('### A\n- one\n\n', 100), '### A\n- one\n\n');
+});
+
+test('a heading is dropped with its list when the next bullet does not fit', () => {
+  assert.equal(cutAtBullet('### A\n- one\n### B\n- three', 18), '### A\n- one');
+});
+
+test('the Changed list stays when dropping Fixed is enough', () => {
+  const { notes, shortened } = releaseNotes(changelog(700, { changed: 2 }), opts);
+  assert.equal(shortened, 'without the Fixed list');
+  assert.match(notes, /### Changed[\s\S]*changed 1:/);
+});
+
+test('a cut that cannot drop anything more still stays within the limit with the pointer and footer', () => {
+  const { notes } = releaseNotes(changelog(10, { added: 900 }), opts);
+  assert.ok(notes.length <= LIMIT + 2, `notes are ${notes.length} characters`);
+});
+
+test('the CLI reads CHANGELOG.md from the working folder when no --changelog is given', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'release-notes-'));
+  writeFileSync(path.join(dir, 'CHANGELOG.md'), changelog(2));
+  const r = spawnSync(process.execPath, [script, '--version', '2.0.0', '--tag', 'v2.0.0', '--repo', 'usezn/zn'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /fixed 1:/);
 });

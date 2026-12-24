@@ -26,6 +26,18 @@ class TestVerbose(unittest.TestCase):
             self.assertFalse(is_verbose({"DEBUG": v}), v)
         self.assertFalse(is_verbose({}))
 
+    def test_zn_verbose_other_values_stay_off(self):
+        for v in ["", "2", "01", "yes", "on", "TRUE", " 1", "1 "]:
+            self.assertFalse(is_verbose({"ZN_VERBOSE": v}), repr(v))
+
+    def test_debug_comma_list_naming_zn(self):
+        for v in ["zn,express:*", "express:*,zn-gate:*", "a,b,zn:*,c", "express:*,,zn"]:
+            self.assertTrue(is_verbose({"DEBUG": v}), v)
+
+    def test_debug_entry_ending_in_zn_stays_off(self):
+        for v in ["express:zn", "express:zn,koa:*", "express:zn-gate", "express:zn:*"]:
+            self.assertFalse(is_verbose({"DEBUG": v}), v)
+
 
 class TestCloudErrorDetail(unittest.TestCase):
     """The client's cloud error notice follows the same rule: DEBUG=* stays quiet, DEBUG=zn shows it."""
