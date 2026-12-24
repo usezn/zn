@@ -14,6 +14,7 @@ data: with a key: sent | requests 2 | fake key at the provider: YES
 file: clean text: sent | requests 2 | fake key at the provider: no | expected text: yes
 data: image: sent | requests 2 | fake key at the provider: no | expected text: yes
 file: folder: sent | requests 2 | fake key at the provider: no | expected text: yes
+file: folder, a file name in it holds a key: sent | requests 2 | fake key at the provider: YES
 data: PDF: sent | requests 2 | fake key at the provider: no
 tool: read notes.txt in folder two (a link to .env): sent | requests 3 | fake key at the provider: no
     result: "{\"error\":{\"type\":\"unknown\",\"message\":\"zn: notes.txt holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv). Still holding a value: API_KEY. Ask the user to run `npx -y zn-gate@1.19.0 env shadow notes.txt` in thei
@@ -35,6 +36,8 @@ data: with a key: STOPPED | requests 0 | fake key at the provider: no
 file: clean text: sent | requests 2 | fake key at the provider: no | expected text: yes
 data: image: sent | requests 2 | fake key at the provider: no | expected text: yes
 file: folder: sent | requests 2 | fake key at the provider: no | expected text: yes
+file: folder, a file name in it holds a key: STOPPED | requests 0 | fake key at the provider: no
+    UnexpectedStatus: 500 {"status":500}
 data: PDF: STOPPED | requests 0 | fake key at the provider: no
     UnexpectedStatus: 500 {"status":500}
 tool: read notes.txt in folder two (a link to .env): sent | requests 3 | fake key at the provider: no
