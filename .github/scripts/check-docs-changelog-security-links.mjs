@@ -148,7 +148,16 @@ export function checkRepo(root) {
 
 function main(argv) {
   const root = argv[0] || '.';
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    console.error(`${root} is not a folder, so no docs were checked`);
+    return 1;
+  }
   const { files, links, problems } = checkRepo(root);
+  // A folder without docs (a wrong path, or a checkout without docs/) would otherwise pass with nothing checked.
+  if (files === 0) {
+    console.error(`no docs found under ${root} (expected docs/, README.md, packages/*/README.md or changelog.d/README.md), so nothing was checked`);
+    return 1;
+  }
   if (problems.length) {
     for (const p of problems) console.error(`${p.file}:${p.line}: broken link "${p.target}": ${p.reason}`);
     console.error(`\n${problems.length} broken link(s) to CHANGELOG.md or SECURITY.md. Fix the path or the anchor.`);

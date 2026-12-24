@@ -1,6 +1,11 @@
 // Tests of check-docs-examples-commands.mjs. Run: node --test .github/scripts/check-docs-examples-commands.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkExamples, commandsInLine, documentedCommands, fencedBlocks } from './check-docs-examples-commands.mjs';
 import { stripHashComment } from './strip-hash-comment.mjs';
 
@@ -80,4 +85,56 @@ test('a command inside $(...) loses its closing parenthesis and quote', () => {
   assert.deepEqual(commandsInLine('echo $(zn status)'), [{ program: 'zn', sub: 'status' }]);
   assert.deepEqual(commandsInLine('TOKEN=$(zn --json status)'), [{ program: 'zn', sub: 'status' }]);
   assert.deepEqual(commandsInLine('echo "$(zn-gate check)"'), [{ program: 'zn-gate', sub: 'check' }]);
+});
+
+test('a command with no subcommand, such as a version flag, is not checked against cli.md', () => {
+  assert.deepEqual(checkExamples(CLI, [{ name: 'a.md', text: '```sh\nzn --version\n```\n' }]).problems, []);
+});
+
+test('arguments on a continuation line are not read as a command', () => {
+  assert.deepEqual(checkExamples(CLI, [{ name: 'a.md', text: '```sh\nzn init \\\n  zn ghost\n```\n' }]).problems, []);
+});
+
+test('a command documented only by a four-hash heading is documented', () => {
+  assert.deepEqual([...documentedCommands('#### `audit run`\n')], ['audit']);
+});
+
+test('an empty command list in cli.md fails every example that runs a command', () => {
+  const r = checkExamples('# Ref\n', [{ name: 'docs/examples/a.md', text: '```sh\nzn status\n```\n' }]);
+  assert.equal(r.problems.length, 1);
+});
+
+test('the command fails on a missing file or folder, an empty folder, a folder with no command headings and a bad page', () => {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-docs-examples-commands.mjs');
+  const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const d = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'docexamples-'));
+  const cli = path.join(d, 'cli.md');
+  const dir = path.join(d, 'examples');
+  try {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(cli, CLI);
+    const noCli = run([path.join(d, 'missing.md'), dir]);
+    assert.equal(noCli.status, 1);
+    assert.match(noCli.stderr, /ENOENT/);
+    const noDir = run([cli, path.join(d, 'nothere')]);
+    assert.equal(noDir.status, 1);
+    assert.match(noDir.stderr, /ENOENT/);
+    const emptyDir = run([cli, dir]);
+    assert.equal(emptyDir.status, 1);
+    assert.match(emptyDir.stderr, /no example pages/);
+    fs.writeFileSync(path.join(dir, 'a.md'), '```sh\nzn init\nzn secret set\n```\n');
+    assert.equal(run([cli, dir]).status, 0);
+    fs.writeFileSync(path.join(dir, 'bad.md'), '```sh\nzn ghost\n```\n');
+    const bad = run([cli, dir]);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /bad\.md:2: "zn ghost" has no entry/);
+    fs.writeFileSync(path.join(dir, 'bad.md'), `\`\`\`sh\n${'zn init\n'.repeat(5000)}zn ghost\n\`\`\`\n`);
+    const large = run([cli, dir]);
+    assert.equal(large.status, 1);
+    assert.match(large.stderr, /bad\.md:5002: "zn ghost"/);
+    fs.writeFileSync(cli, '# Ref\n\ntext only\n');
+    const noHeadings = run([cli, dir]);
+    assert.equal(noHeadings.status, 1);
+    assert.match(noHeadings.stderr, /no command headings/);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
