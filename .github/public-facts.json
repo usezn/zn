@@ -110,41 +110,6 @@
         "file": "docs/examples/vault-status-reading.md",
         "pin": "zn-gate 1.14.0",
         "why": "sample status of a vault started by an older release, which zn reports as outdated (not a pin)"
-      },
-      {
-        "file": "README.md",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "docs/github-action.md",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "docs/examples/ci-secret-scan-gate.md",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "docs/examples/ci-step-example.md",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "examples/github-action/agent-in-ci.yml",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "examples/github-action/audit-workflow.yml",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
-      },
-      {
-        "file": "examples/github-action/workflow.yml",
-        "pin": "usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0",
-        "why": "the Action pin moves to the v1.19.0 commit right after the tag; the tag does not exist before the release commit"
       }
     ]
   },
