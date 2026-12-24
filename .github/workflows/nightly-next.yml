@@ -83,22 +83,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The runs started at 02:40 UTC: manual runs on next created in the last five hours. The newest one of each
-          # workflow counts, so a manual re-run that passed clears an earlier failure.
-          since="$(date -u -d '5 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+          # The runs started at 02:40 UTC: manual runs on next created since that day began. GitHub can start this check hours
+          # late, so the window is the day and not a number of hours; before 02:40 UTC it is the day before. The newest run
+          # of each workflow counts, so a manual re-run that passed clears an earlier failure.
+          since="$(date -u -d '160 minutes ago' +%Y-%m-%dT00:00:00Z)"
           problems=""
+          total=0
+          missing=0
           for wf in ci.yml rust.yml scrubber.yml leak-bench.yml public-facts.yml quick-checks.yml codeql.yml windows-paths.yml node-macos.yml; do
+            total=$((total + 1))
             line="$(gh run list --workflow "$wf" --branch next --event workflow_dispatch --created ">=$since" --limit 1 \
               --json status,conclusion,url --jq '.[0] | select(.) | "\(.url) \(.status) \(.conclusion)"')"
             if [ -z "$line" ]; then
-              echo "$wf: no run"
-              problems+="- $wf: no run was started"$'\n'
+              echo "$wf: no run since $since"
+              problems+="- $wf: no run was started since $since"$'\n'
+              missing=$((missing + 1))
               continue
             fi
             read -r url status conclusion <<< "$line"
             echo "$wf: $status $conclusion $url"
             if [ "$status" != "completed" ]; then
-              problems+="- $wf: not finished after four hours ($status): $url"$'\n'
+              problems+="- $wf: not finished yet ($status): $url"$'\n'
             elif [ "$conclusion" != "success" ]; then
               problems+="- $wf: $conclusion: $url"$'\n'
             fi
@@ -106,6 +111,9 @@ jobs:
           if [ -z "$problems" ]; then
             echo "every run on next passed"
             exit 0
+          fi
+          if [ "$missing" -eq "$total" ]; then
+            problems="- none of the $total runs was started since $since: the start step at 02:40 UTC did not run or failed"$'\n'
           fi
           number="$(gh issue list --state open --limit 100 --json number,title --jq '.[] | select(.title == "Nightly scheduled check failed") | .number' | head -n 1)"
           {

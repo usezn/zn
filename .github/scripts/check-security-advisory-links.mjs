@@ -9,7 +9,8 @@
 // this checkout, whatever the ref. Inline links [text](target) and reference definitions [label]: target are read
 // line by line outside fenced code blocks. HTML anchors (<a href="target">, <a href='target'>, <a href=target>) are
 // read tag by tag, across line breaks: each attribute of the tag is read by its name, only the first href attribute
-// counts, and a tag or href value that cannot be read is a problem. Other external links are not checked.
+// counts, and a tag or href value that cannot be read is a problem. Character references (&#47; for a slash) are read
+// before a target is judged, and one this check does not know is a problem. Other external links are not checked.
 //
 //   node .github/scripts/check-security-advisory-links.mjs [SECURITY.md]     default: SECURITY.md
 import fs from 'node:fs';
@@ -60,6 +61,27 @@ function targetsOf(line) {
   const ref = line.match(/^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$/);
   if (ref) out.push(ref[1]);
   return out;
+}
+
+// The named references of the characters a path, a fragment or a scheme is written with. The numbers are read for any character.
+const NAMED = { amp: '&', sol: '/', bsol: '\\', num: '#', period: '.', colon: ':', lowbar: '_', percnt: '%', quest: '?', equals: '=', plus: '+', quot: '"', apos: "'", lt: '<', gt: '>',
+  Tab: '\t', NewLine: '\n', nbsp: '\u00a0', shy: '\u00ad' };
+
+/* The text a browser reads from an attribute value: its character references replaced, or null when one is not known. */
+export function decodeReferences(value) {
+  let known = true;
+  const text = value.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([A-Za-z][A-Za-z0-9]*);)/g, (whole, hex, dec, name) => {
+    if (name !== undefined) {
+      if (Object.hasOwn(NAMED, name)) return NAMED[name];
+      known = false;
+      return whole;
+    }
+    const code = hex !== undefined ? parseInt(hex, 16) : parseInt(dec, 10);
+    if (code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) return String.fromCodePoint(code);
+    known = false;
+    return whole;
+  });
+  return known ? text : null;
 }
 
 const ATTR_NAME = /[^\s"'<>\/=]+/y;
@@ -193,8 +215,15 @@ export function checkLinks(text, { read }) {
   });
   const visible = lines.map((line, i) => (inCode[i] ? '' : line));
   const check = (raw, line) => {
-    let target = raw;
-    try { target = decodeURI(raw); } catch { /* keep the raw text */ }
+    const plain = decodeReferences(raw);
+    if (plain === null) {
+      problems.push({ line, target: raw, reason: 'it has a character reference this check does not know' });
+      return;
+    }
+    // A browser drops tabs and line breaks from an address and reads a backslash as a slash.
+    const address = plain.replace(/[\t\r\n]/g, '').replace(/\\/g, '/').trim();
+    let target = address;
+    try { target = decodeURI(address); } catch { /* keep the text as it is */ }
     const blob = target.match(BLOB_URL);
     let rel;
     if (blob) rel = blob[1];
