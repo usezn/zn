@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { anchorsOf, checkLinks, slugOf } from './check-security-advisory-links.mjs';
+import { anchorsOf, checkLinks, decodeReferences, slugOf } from './check-security-advisory-links.mjs';
 
 const ADVISORY = [
   '# SEC-1: Title `code` & more!',
@@ -87,6 +87,23 @@ test('other links, same-page anchors and links inside code blocks are ignored', 
 test('an encoded target is decoded before the file lookup', () => {
   const r = run('[a](docs/advisories/SEC%2D1.md)', { 'docs/advisories/SEC-1.md': ADVISORY });
   assert.deepEqual(r.problems, []);
+});
+
+test('a target written with character references is judged as the browser reads it', () => {
+  for (const href of ['docs&#47;advisories/NONE.md', 'docs&#x2F;advisories/NONE.md', 'docs&#47advisories/NONE.md', 'docs&sol;advisories/NONE.md', '&#100;ocs/advisories/NONE.md',
+    'docs/advi&Tab;sories/NONE.md', 'docs\\advisories/NONE.md', 'docs/advisories/SEC-1.md&#35;none', 'https&colon;//github.com/example/repo/blob/main/docs&#47;advisories/NONE.md']) {
+    for (const text of [`<a href="${href}">x</a>`, `<a href=${href}>x</a>`, `[x](${href})`]) assert.equal(run(text).problems.length, 1, text);
+  }
+  for (const text of ['<a href="docs&#47;advisories&#x2f;SEC-1.md&num;fix">x</a>', '<a href="https://example.com/?a=1&amp;b=2&c=3">x</a>', '[x](https://example.com/?a=1&b=2)']) {
+    assert.deepEqual(run(text).problems, [], text);
+  }
+});
+
+test('a character reference this check does not know is a problem, not a silent pass', () => {
+  for (const href of ['docs&slash;advisories/NONE.md', 'docs&#0;advisories/NONE.md', 'docs&#x110000;x', 'docs&#xD800;x']) {
+    assert.match(run(`<a href="${href}">x</a>`).problems[0].reason, /character reference/, href);
+  }
+  assert.equal(decodeReferences('a&#47;b&amp;#47;c'), 'a/b&#47;c');
 });
 
 test('an HTML anchor to an advisory is checked like an inline link', () => {
