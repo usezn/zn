@@ -141,6 +141,13 @@ const LANDED_NAMES = ['settings.json', 'settings.local.json', 'hooks.json', 'mcp
 const ENDS_IN_BACKSLASH_RE = /\\(?=[\s;&|)])/g;
 const QUOTED_BACKSLASH_RE = /(?<![^\s=:,(])("[^"\n]*)\\"(?=[\s;&|)]|$)/g;
 const LANDED_INNER_RE = /^(?:copilot|hooks|antigravity|antigravity-cli|config|cli|policy\.d)$/i;
+/* The folder in -tDIR, -vtDIR, --target-directory=DIR or a shorter spelling of it: ['', DIR], with '' for DIR when it is the next word. The letters
+   that take a value (install -oroot) end the search. */
+function targetOption(t) {
+  const long = /^(--t[a-z-]*)(?:=(.*))?$/.exec(t);
+  if (long) return '--target-directory'.startsWith(long[1]) ? [t, long[2] || ''] : null;
+  return /^-[A-RT-Za-fh-lnp-su-z]*t(.*)$/.exec(t);
+}
 function landedValues(readings, opts, cmd) {
   const out = [];
   const seen = new Set();
@@ -158,22 +165,24 @@ function landedValues(readings, opts, cmd) {
     const name = progs[at];
     const windows = /^(?:copy|xcopy|robocopy|move)$/.test(name);
     let dest = null; // { w, text }: the word that names the destination folder, and the folder
+    let option = false; // the word before this one is an option, so this one can be its value
     const operands = [];
     for (let i = at + 1; i < seg.length; i++) {
       const w = seg[i];
       const t = w.text;
       if (!t || w.redirectTarget || w.input) continue;
       if (windows && /^\/[A-Za-z-]+(?::.*)?$/.test(t)) continue; // copy /y
-      if (t[0] !== '-' || t === '-') { operands.push({ w, text: t }); continue; }
+      if (t[0] !== '-' || t === '-') { operands.push({ w, text: t, option }); option = false; continue; }
+      option = true;
       const ps = COPY_PS.has(name) ? /^-des[a-z]*(?::(.*))?$/i.exec(t) : null;
       const psPath = COPY_PS.has(name) ? /^-(?:path|literalpath|lp):(.+)$/i.exec(t) : null;
-      const dir = windows || name === 'rsync' || /-item$|^(?:cpi|mi)$/.test(name) ? null : /^(?:--target-directory(?:=|$)|-[A-Za-su-z]*t)(.*)$/.exec(t);
+      const dir = windows || name === 'rsync' || /-item$|^(?:cpi|mi)$/.test(name) ? null : targetOption(t);
       const value = ps ? ps[1] || '' : dir ? dir[1] : null;
       if (psPath) operands.push({ w, text: psPath[1] });
       else if (value) dest = { w, text: value };
       else if (value === '' && i + 1 < seg.length) { i++; dest = { w: seg[i], text: seg[i].text }; }
     }
-    const named = operands.flatMap((o) => (expandBraces(o.text) || [o.text]).map((text) => ({ w: o.w, text })));
+    const named = operands.flatMap((o) => (expandBraces(o.text) || [o.text]).map((text) => ({ ...o, text })));
     let sources = named;
     if (name === 'robocopy') {
       // robocopy FROM TO [names]
@@ -184,7 +193,12 @@ function landedValues(readings, opts, cmd) {
       if (name === 'ln' && named.length === 1) dest = { w: named[0].w, text: '.' };
       else if (named.length < 2) return;
       else { dest = named[named.length - 1]; sources = named.slice(0, -1); }
+      // cp a .gemini/ -S .bak: the last word can be the value of an option, and then the folder is the one before it.
+      for (let k = named.length - 1, left = 64; k > 1 && named[k].option && left--; k--) into(name, named[k - 1], named.slice(0, k - 1));
     }
+    into(name, dest, sources);
+  };
+  const into = (name, dest, sources) => {
     if (name === 'rsync' && /^[^\\/]{2,}:/.test(dest.text)) return; // to another computer
     const folder = dest.text.replace(/[\\/]+$/, '') || '/';
     const land = (n) => {
