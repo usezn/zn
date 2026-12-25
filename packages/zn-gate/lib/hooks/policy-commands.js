@@ -136,8 +136,12 @@ const COPY_CMDS = new Set(['cp', 'gcp', 'mv', 'gmv', 'install', 'ginstall', 'rsy
 const COPY_PS = new Set(['copy', 'copy-item', 'cpi', 'cp', 'move', 'move-item', 'mi', 'mv']);
 const LANDED_NAME_RE = /^(?:settings[^/]*|hooks|mcp_config|config)\.json$/i;
 const LANDED_NAMES = ['settings.json', 'settings.local.json', 'hooks.json', 'mcp_config.json', 'config.json'];
+// PowerShell and cmd.exe end the name of a folder with a backslash (copy a .gemini\ -Force), which a POSIX shell joins to what follows. In double
+// quotes (".gemini\") only for a word that begins with the quote, so the \" inside a message stays as it is.
+const ENDS_IN_BACKSLASH_RE = /\\(?=[\s;&|)])/g;
+const QUOTED_BACKSLASH_RE = /(?<![^\s=:,(])("[^"\n]*)\\"(?=[\s;&|)]|$)/g;
 const LANDED_INNER_RE = /^(?:copilot|hooks|antigravity|antigravity-cli|config|cli|policy\.d)$/i;
-function landedValues(readings, opts) {
+function landedValues(readings, opts, cmd) {
   const out = [];
   const seen = new Set();
   const ctx = contextOf(opts);
@@ -214,7 +218,8 @@ function landedValues(readings, opts) {
       }
     }
   };
-  for (const reading of readings) {
+  const spelled = cmd.replace(QUOTED_BACKSLASH_RE, '$1/"').replace(ENDS_IN_BACKSLASH_RE, '/');
+  for (const reading of spelled === cmd ? readings : readings.concat([allWords(spelled, false), allWords(spelled, WIN_SEPARATOR_READING)])) {
     let i = 0;
     while (i < reading.length) {
       let j = i;
@@ -2107,7 +2112,7 @@ function bashDenialText(cmd, opts = {}) {
   // Each word is judged with `view`, the options of one of its readings. On Windows a word such as /c/x names one place for Git
   // Bash and WSL and another for PowerShell and cmd (pathReadings): it comes back at the end of the list for its literal
   // reading, and either reading can refuse the command.
-  const queue = withGluedDotenvReadings(withEqualsReadings(listed), opts).concat(gluedValues(listed), landedValues(readings, opts)).map((w) => ({ w, view: opts }));
+  const queue = withGluedDotenvReadings(withEqualsReadings(listed), opts).concat(gluedValues(listed), landedValues(readings, opts, text)).map((w) => ({ w, view: opts }));
   const linkedSeen = new Set();
   for (const { w, view, typed } of queue) {
     // --flag=value carries a path too (--kubeconfig=~/.kube/config).

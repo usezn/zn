@@ -51,7 +51,10 @@ test('a copy into a settings folder is refused under the name that the file has'
   }
   // Programs that may not be on this computer.
   for (const c of ['rsync settings.json .github/copilot/', 'rsync -a x/ .gemini/', 'Copy-Item settings.json -Destination .gemini', 'Copy-Item -Path settings.json .gemini', 'Copy-Item a.json,settings.json .gemini', 'Move-Item settings.json .gemini/',
-    'copy settings.json .gemini', 'copy /y settings.json .gemini', 'xcopy /y x .gemini', 'robocopy x .gemini', 'robocopy . .gemini settings.json']) if (!refuses(c)) wrong.push('passes: ' + c);
+    'copy settings.json .gemini', 'copy /y settings.json .gemini', 'xcopy /y x .gemini', 'robocopy x .gemini', 'robocopy . .gemini settings.json',
+    'Move-Item x\\settings.json .gemini\\ -Force', 'copy settings.json .gemini\\ /y', 'Copy-Item settings.json .gemini\\; ls', 'copy .\\settings.json .github\\copilot\\ && dir', 'cd .gemini; copy ..\\settings.json .\\ ; dir',
+    'Copy-Item settings.json ".gemini\\"', 'Copy-Item settings.json ".gemini\\" -Force', 'copy settings.json ".gemini\\" /y', 'Copy-Item "settings.json" ".github\\copilot\\" -Force', 'Copy-Item settings.json -Destination ".gemini\\" -Force',
+    'Copy-Item "x\\settings.json" "my dir\\.gemini\\"; dir', "Copy-Item settings.json '.gemini\\' -Force", 'Copy-Item settings.json -Destination:".gemini\\" -Force']) if (!refuses(c)) wrong.push('passes: ' + c);
   assert.deepEqual(wrong, []);
 });
 
@@ -59,7 +62,9 @@ test('a copy that leaves no settings file in such a folder is allowed', { timeou
   const { refuses } = lay(t);
   const wrong = [];
   for (const c of ['cp styleguide.md .gemini/', 'cp -r prompts .github/copilot/', 'cp settings.json backup/', 'mv a.json config/', 'cp a.json .gemini/', 'cp y/* .gemini/', 'cp -r y/. .gemini/', 'rsync -a y/ .gemini/', 'cp -r . ../copy/', 'cp -r x backup/',
-    'cp settings.json config.json backup/', 'rsync settings.json host.example.com:x/', 'mv x/settings.json x/other.json', 'ln -s ../a.json backup/', 'install -d config hooks', 'robocopy y .gemini', 'cp -r x/copilot backup/', 'cp', 'cp settings.json', 'cp -t', 'Copy-Item -Destination'])
+    'cp settings.json config.json backup/', 'rsync settings.json host.example.com:x/', 'mv x/settings.json x/other.json', 'ln -s ../a.json backup/', 'install -d config hooks', 'robocopy y .gemini', 'Move-Item a.json .gemini\\ -Force', 'copy settings.json backup\\ /y', 'Copy-Item a.json ".gemini\\" -Force', 'Copy-Item README.md "docs\\" -Force', 'copy settings.json "backup\\" /y',
+    // A \" inside a text of a POSIX shell.
+    'git commit -m "say \\"hello\\" and go on"', 'git commit -m "fix \\"x\\"; cp settings.json .gemini/"', 'git commit -m "run \\"cp settings.json .gemini/\\" by hand"', 'echo "a\\" b"', 'node -e "console.log(\\"a\\", \\"b\\")"', 'cp settings.json \\\n  backup/', 'cp my\\ file.json .gemini/', 'cp -r x/copilot backup/', 'cp', 'cp settings.json', 'cp -t', 'Copy-Item -Destination'])
     if (refuses(c)) wrong.push('refused: ' + c);
   assert.deepEqual(wrong, []);
 });
