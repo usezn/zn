@@ -22,6 +22,7 @@
 #   snippets      pull requests, pushes to main, the nightly schedule: any Markdown file except CHANGELOG.md and changelog.d/, packages
 #   scopetest     pull requests and pushes to main or next: this script and its test, and the changed-paths scope script and its test
 #   fragmentnames pull requests and pushes to main or next: changelog.d/ and the fragment name check
+#   cachetests    pull requests and pushes to main or next: the cache and MCP smoke helpers, their tests and the cache cleanup workflow
 # A change to the workflow or to this script runs every check. Manual runs run every check, the schedule
 # runs only the doc snippets, the changelog check runs only for a pull request (it compares the pull
 # request with its base, which no other event has), and a pull request into a branch other than main, next or release/* runs only
@@ -30,7 +31,7 @@
 # Environment: EVENT_NAME, REF (github.ref), BASE_REF (pull requests), BEFORE (pushes: the previous tip).
 set -uo pipefail
 
-CHECKS="changelog markdownlint typos links shellcheck wfheader timeouts wfformat actioninputs packagelint hooks snippets doclinks fragmentnames scopetest"
+CHECKS="changelog markdownlint typos links shellcheck wfheader timeouts wfformat actioninputs packagelint hooks cachetests snippets doclinks fragmentnames scopetest"
 declare -A run
 for c in $CHECKS; do run[$c]=false; done
 
@@ -119,7 +120,11 @@ while IFS= read -r f; do
     packages/zn-gate/*|packages/zn-gate-py/*|.github/package-lint-requirements.txt|.github/release-requirements.txt) run[packagelint]=true ;;
   esac
   case "$f" in
-    .pre-commit-hooks.yaml|.github/scripts/test-pre-commit-hooks.sh|packages/zn-gate/package.json) run[hooks]=true ;;
+    .pre-commit-hooks.yaml|.github/scripts/test-pre-commit-hooks.sh|.github/scripts/test-pre-commit-hooks-offline.sh|packages/zn-gate/package.json) run[hooks]=true ;;
+  esac
+  case "$f" in
+    .github/scripts/cache-deleted-branches.sh|.github/scripts/cache-superseded.sh|.github/scripts/mcp-smoke-docker.sh) run[cachetests]=true ;;
+    .github/scripts/test-cache-*.sh|.github/scripts/test-mcp-smoke-docker.sh|.github/workflows/cache-cleanup.yml) run[cachetests]=true ;;
   esac
   case "$f" in
     .github/scripts/test-quick-scope.sh|.github/scripts/test-changed-paths-scope.sh|.github/scripts/changed-paths-scope.sh) run[scopetest]=true ;;
