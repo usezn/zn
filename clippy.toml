@@ -1,0 +1,5 @@
+# These read a token without checking it. Nothing here may use them.
+disallowed-methods = [
+    { path = "jsonwebtoken::dangerous::insecure_decode", reason = "it does not check the signature; use jsonwebtoken::decode" },
+    { path = "jsonwebtoken::dangerous::insecure_decode_claims", reason = "it does not check the token; use jsonwebtoken::decode" },
+]
