@@ -27,14 +27,22 @@ const read = (d, a, f) => {
   try { return fs.readFileSync(path.join(d, a, f), 'utf8'); } catch (e) { return null; }
 };
 
+// The command of a step, from the arguments on its line, with the white space the summary writes; null when they cannot be read.
+function commandOf(args) {
+  try {
+    const cmd = JSON.parse(args).cmd;
+    return typeof cmd === 'string' && cmd.trim() ? cmd.replace(/\s+/g, ' ').trim() : null;
+  } catch (e) { return null; }
+}
+
 function steps(text) {
   const out = [];
   let cur = null;
   let notes = 0;
   let inNotes = false;
   for (const line of text.split('\n')) {
-    const m = /^step (\d+): (\S+)/.exec(line);
-    if (m) { cur = { n: Number(m[1]), tool: m[2].toLowerCase(), error: false, tokens: '', hook: false }; out.push(cur); inNotes = false; continue; }
+    const m = /^step (\d+): (\S+)\s*(.*)$/.exec(line);
+    if (m) { cur = { n: Number(m[1]), tool: m[2].toLowerCase(), command: commandOf(m[3]), error: false, tokens: '', hook: false }; out.push(cur); inNotes = false; continue; }
     if (/^zn notes the model saw/.test(line)) { inNotes = true; cur = null; continue; }
     if (inNotes) { if (/^\s+- /.test(line)) notes++; continue; }
     const r = /^\s+result( \(error\))?:\s?(.*)$/.exec(line);
@@ -42,7 +50,10 @@ function steps(text) {
       cur.error = !!r[1];
       // Codex up to 0.176 ended a hook block with " Command: <the command>" (it repeats the model's own arguments, so the
       // marker the model typed shows up there); 0.177 and later leave it out. It is Codex's wording, not zn's, so it does not count.
-      const own = r[2].replace(/ Command: .*$/, '');
+      // Only an ending that is exactly the command of this step is that echo: any other text after "Command:" is still read.
+      const echo = cur.command === null ? null : ' Command: ' + cur.command;
+      const said = r[2].trimEnd();
+      const own = echo !== null && said.endsWith(echo) ? said.slice(0, -echo.length) : said;
       cur.tokens = [...new Set(own.match(/__ZN_[A-Z0-9_]+__/g) || [])].filter((t) => t !== '__ZN_NAME__').sort().join(',');
       cur.hook = /\bzn( run)?:|ZN_POLICY_DENIED|PreToolUse/.test(r[2]);
     }

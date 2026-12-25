@@ -18,7 +18,7 @@ const BLOCK = 'Command blocked by PreToolUse hook: zn: a secret marker in the ar
 const CMD = 'node -e "console.log(process.argv[1])" __ZN_DB_PASSWORD__';
 
 function summary(echo) {
-  return 'requests to the provider: 1\n\nstep 1: exec_command {"cmd":"x"}\n  result: ' + BLOCK + (echo ? ' Command: ' + CMD : '') + '\n';
+  return 'requests to the provider: 1\n\nstep 1: exec_command ' + JSON.stringify({ cmd: CMD }) + '\n  result: ' + BLOCK + (echo ? ' Command: ' + CMD : '') + '\n';
 }
 
 function evidence(dir, text) {
@@ -47,4 +47,22 @@ test('a Codex block with and without the echoed command is the same step', (t) =
 test('a marker in the zn reason itself still counts', (t) => {
   const other = summary(false).replace('is not filled in.', 'is not filled in __ZN_DB_PASSWORD__.');
   assert.equal(check(t, summary(false), other).status, 1);
+});
+
+test('a marker after "Command:" counts when it is not the command of the step', (t) => {
+  for (const text of [
+    BLOCK + ' Command: other __ZN_GITHUB_TOKEN__',
+    BLOCK + ' Command: ' + CMD + ' __ZN_GITHUB_TOKEN__',
+    BLOCK + ' Command: __ZN_GITHUB_TOKEN__ Command: ' + CMD,
+    BLOCK + ' Command: ' + CMD + ' Command: ' + CMD,
+  ]) {
+    const fresh = summary(false).replace(BLOCK, () => text);
+    assert.notEqual(fresh, summary(false));
+    assert.equal(check(t, summary(false), fresh).status, 1, text);
+  }
+});
+
+test('the echo of a step whose arguments cannot be read is not removed', (t) => {
+  const fresh = summary(true).replace(JSON.stringify({ cmd: CMD }), () => '{"cmd":"node');
+  assert.equal(check(t, summary(false), fresh).status, 1);
 });
