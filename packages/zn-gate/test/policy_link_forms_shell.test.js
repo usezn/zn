@@ -184,14 +184,25 @@ test('the value glued to an option of a program that can write is judged as when
   for (const d of ['proj/in', '.claude', 'other']) fs.mkdirSync(path.join(home, d), { recursive: true });
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}\n');
   const refuses = (c) => policy.bashDenial(c, { home, cwd: path.join(home, 'proj'), env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home } }) !== null;
-  const FILE = ['sort -oT x', 'sort x -oT', 'sort -uoT x', 'curl -oT https://example.com/a', 'curl -sLoT https://example.com/a', 'wget -OT https://example.com/a', 'wget -qOT https://example.com/a', 'gcc -oT x.c', 'patch -oT x p'];
-  const DIR = ['cp -tT x', 'mv -ftT x', 'install -tT x', 'tar -xf a.tar -CT', 'unzip -o a.zip -dT', 'wget -PT https://example.com/x', 'git -CT checkout x'];
+  const FILE = ['sort -oT x', 'sort x -oT', 'sort -uoT x', 'curl -oT https://example.com/a', 'curl -sLoT https://example.com/a', 'wget -OT https://example.com/a', 'wget -qOT https://example.com/a', 'gcc -oT x.c', 'patch -oT x p',
+    // A program that zn does not know, so that the rule cannot become a list of programs.
+    'zzz -xT', 'zzz -abcT', 'zzz -abcdefghT y', 'zzz -1T', 'zzz -Wl,-Map,T', 'zzz -x,T', 'cd in; cd ..; zzz -xT'];
+  const DIR = ['cp -tT x', 'mv -ftT x', 'install -tT x', 'tar -xf a.tar -CT', 'unzip -o a.zip -dT', 'wget -PT https://example.com/x', 'git -CT checkout x', 'zzz -dT', 'make -CT'];
   const wrong = [];
   for (const form of [...FILE, ...DIR]) {
     const dir = DIR.includes(form);
     for (const at of ['../', '$HOME/', '"$HOME"/']) if (!refuses(form.replace('T', () => at + (dir ? '.claude' : '.claude/settings.json')))) wrong.push('passes: ' + form + ' ' + at);
     for (const fine of dir ? ['in', '../other', '$HOME/other'] : ['out.txt', 'in/out.json', '$HOME/other/settings.txt']) if (refuses(form.replace('T', () => fine))) wrong.push('refused: ' + form + ' ' + fine);
   }
-  for (const c of ['tar -xzf a.tgz', 'rm -rf in', 'ls -la', 'npm install -Dw in x', 'gcc -Iinclude -I../other -O2 -Wall -DNAME=x x.c', 'find . -name settings.json -maxdepth 2', 'python3 -mhttp.server', 'git -Cin status', 'make -j8 -Cin']) if (refuses(c)) wrong.push('refused: ' + c);
+  let linked = true;
+  try { fs.symlinkSync('../.claude/settings.json', path.join(home, 'proj', 'set'), 'file'); fs.symlinkSync('../../.claude/settings.json', path.join(home, 'proj', 'in', 'inner'), 'file'); } catch (_) { linked = false; }
+  if (linked) for (const c of ['zzz -xset', 'zzz -abcset', 'zzz -1set', 'curl -fsSLoset https://example.com/a', 'zzz -xin/inner', 'cd in; zzz -xinner', 'cd in; zzz -x../set']) if (!refuses(c)) wrong.push('passes: ' + c);
+  // Long everyday commands: how many options a command has decides nothing.
+  const many = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join(' ');
+  const LONG = ['gcc ' + many(60, (i) => '-Iinclude/mod' + i) + ' -c x.c', 'gcc x.o ' + many(200, (i) => '-lboost_system' + i), 'gcc ' + many(80, (i) => '-DHAVE_FEATURE_NUMBER_' + i) + ' -c x.c',
+    'gcc ' + many(120, (i) => '-Wno-warning-' + i) + ' -c x.c', 'gcc x.o ' + many(300, (i) => '-Wl,-rpath,/usr/lib/mod' + i), 'java ' + many(150, (i) => '-Dcom.example.key' + i + '=v') + ' Main',
+    'rustc x.rs ' + many(150, (i) => '-Ldependency=target/' + i), 'python3 run.py --seeds=' + many(300, (i) => i).replace(/ /g, ','), 'cut -f' + many(300, (i) => i).replace(/ /g, ',') + ' x'];
+  for (const c of LONG) if (refuses(c)) wrong.push('refused: ' + c.slice(0, 80));
+  for (const c of ['zzz -xsettle', 'cd in; zzz -xinn', 'tar -xzf a.tgz', 'rm -rf in', 'ls -la', 'npm install -Dw in x', 'gcc -Iinclude -I../other -O2 -Wall -DNAME=x x.c', 'find . -name settings.json -maxdepth 2', 'python3 -mhttp.server', 'git -Cin status', 'make -j8 -Cin']) if (refuses(c)) wrong.push('refused: ' + c);
   assert.deepEqual(wrong, []);
 });

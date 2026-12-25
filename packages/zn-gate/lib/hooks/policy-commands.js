@@ -87,13 +87,14 @@ function cdCredentialOperand(w, text, afterCdKeys) {
   if (!cdReadCmds) cdReadCmds = new Set([...READ_ONLY_CMDS].filter((c) => !CD_NOT_READ.includes(c)).concat(CD_READ_EXTRA));
   return cdReadCmds.has(head) || (w.git && /^(?:show|cat-file|diff|log|grep|blame|apply|archive)$/.test(String(w.sub || '')));
 }
-/* sort -oFILE, sort -uoFILE: what stands after the letters of an option of a program that can write, as words of their own. They are judged only as
-   the settings of zn or of an agent: most of them are no file at all. */
+/* sort -oFILE, sort -uoFILE: what stands after the first letters of an option of a program that can write, as words of their own. They are judged only
+   as the settings of zn or of an agent: most of them are no file at all. Not seen: a link to those settings after a comma (-Wl,-Map,LINK) or after
+   more than eight letters; the settings file itself is found there by its name. */
 function gluedValues(words) {
   const out = [];
   for (const w of words) {
-    if (!w.head || w.redirectTarget || w.input || READ_ONLY_CMDS.has(w.head) || !/^-[A-Za-z][^=]+$/.test(w.text)) continue;
-    const letters = /^-([A-Za-z]{1,3})/.exec(w.text)[1].length;
+    if (!w.head || w.redirectTarget || w.input || READ_ONLY_CMDS.has(w.head) || !/^-[A-Za-z0-9][^=]+$/.test(w.text)) continue;
+    const letters = /^-([A-Za-z0-9]{1,8})/.exec(w.text)[1].length;
     for (let i = 2; i <= letters + 1 && i < w.text.length; i++) out.push({ ...w, text: w.text.slice(i), typed: w.text });
   }
   return out;
