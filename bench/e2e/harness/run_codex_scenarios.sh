@@ -38,6 +38,7 @@ CODEX=${2:-codex}
 if [ $# -ge 2 ]; then shift 2; else shift $#; fi
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(permission mcp stop-warn stop-block stop-placeholder replace thirdparty session-context)
+# shellcheck source=/dev/null
 . "$H/account_vault.sh"
 EVIDENCE=${EVIDENCE_DIR:-$ROOT/bench/e2e/codex/scenarios}
 NODE=$(command -v node)

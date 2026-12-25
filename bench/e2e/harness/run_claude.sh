@@ -23,6 +23,7 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT ANTHROPIC_API_KEY=mock-provider
 export DISABLE_TELEMETRY=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_ERROR_REPORTING=1
 export APPROVER_LOG=$OUT/permission_prompts.jsonl
 
+# shellcheck source=/dev/null
 . "$H/account_vault.sh"
 account_vault_open
 node "$H/vault_daemon.js" --pkg "$PKG" --secrets "$RUN/secrets.json" --out "$OUT" & VPID=$!

@@ -38,6 +38,7 @@ cat > "$XDG_CONFIG_HOME/opencode/opencode.json" <<EOF
 }
 EOF
 
+# shellcheck source=/dev/null
 . "$H/account_vault.sh"
 account_vault_open
 node "$H/vault_daemon.js" --pkg "$PKG" --secrets "$RUN/secrets.json" --out "$OUT" & VPID=$!
