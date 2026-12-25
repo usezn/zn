@@ -96,7 +96,7 @@ test('the guard asks about a real folder once, and never asks twice whether a na
     assert.equal(fs.existsSync(at('a', 'b', 'none')), false);
     assert.equal(fs.statSync(at('a', 'b', 'none2'), { throwIfNoEntry: false }), undefined);
     assert.equal(fs.existsSync(at('gone', 'x')), false);
-    assert.equal(fs.readFileSync(at('a', 'b', 'f'), 'utf8'), 'x');
+    fs.closeSync(fs.openSync(at('a', 'b', 'f'), 'r')); // not readFileSync: Node.js 18 calls openSync inside it, which asks again
   });
   assert.deepEqual(list, ['lstatSync ', 'lstatSync a', 'lstatSync a/b', 'lstatSync a/b/none', 'lstatSync a/b/none2', 'lstatSync gone', 'lstatSync a/b/f']);
   // The error of a missing name is the usual one.
