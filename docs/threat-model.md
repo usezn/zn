@@ -99,7 +99,9 @@ command (a path built inside a script, in inline code such as
 not seen. For these files and folders, paths are checked after `~`, variables and symlinks are resolved,
 and globs and brace lists are checked against the files that exist now and
 against the names they could match. A name after a `cd` is checked in every folder the
-command can be in, also when the `cd` fails. Still not seen: a write after a `cd` whose
+command can be in, also when the `cd` fails. A redirection joined to a file name, a name
+joined to an option (`sort -oFILE`), and a file copied into one of those folders under the
+name it has (`cp settings.json .gemini/`) count as writes too. Still not seen: a write after a `cd` whose
 folder the command only works out while it runs (such as `cd "$DIR"`), when the link is
 not in the project, in your home folder or in a folder that the command names; a path
 that starts with `$OLDPWD`, `~-`, a cut of `$PWD` such as `${PWD%/*}`, or a variable
@@ -108,10 +110,12 @@ and a link that leads to a folder that is not there until the command makes it; 
 patterns `.?` and `.*` where the shell lets them match `..` (sh, and bash before 5.2);
 a `cd` that a loop or a function repeats, and a folder taken from the folder stack
 (`dirs`); a link to these settings that is joined to an option after a comma or after
-more than eight letters, and a path with a space joined after more than eight letters;
-a copy into a settings folder when another program gives the names (`xargs`,
-`find -exec`), when the same command makes the files first, or when a folder is copied
-whole with such settings inside it; and what a script writes.
+more than eight letters; a file that the text of a `sed` or `awk` program names through a
+link or after a `cd`; a copy into a settings folder when another program gives the
+names (`xargs`, `find -exec`), when the same command makes the files first and a pattern
+or the contents of a folder bring them, when a folder is copied whole with such
+settings inside it, or when the copy runs through another program such as `busybox cp` or
+one whose name is in a variable; and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,
