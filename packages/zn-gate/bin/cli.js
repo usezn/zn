@@ -366,8 +366,9 @@ COMMANDS:
   audit [path]        Review a repository's agent configs before you open it: hooks, MCP servers,
                       endpoint overrides, permissions, instructions, planted executables
                       [--format text|json|sarif] [--output FILE] [--fail-on high]
-                      [--agents claude,codex,cursor,opencode,amazonq,copilot,gemini,all] [--include-home]
+                      [--agents claude,codex,cursor,opencode,amazonq,copilot,gemini,all] [--include-home] [--approve]
   evidence            Query the local hash-chained decision log, run the UI dashboard, or write an evidence pack for auditors (evidence pack --out DIR)
+                      Also evidence keygen [--rotate] and evidence checkpoint [--print]
   logs                Tail or inspect security event logs
   why [<id>]          Explain, in plain words, the last block in the evidence log (or the record with that id)
   mcp                 Run as standalone bidirectional MCP server for AI agents
@@ -378,18 +379,23 @@ COMMANDS:
   pins                Tool pins of the MCP servers that shield wraps ("pins approve <server>|--all" accepts changes)
   canary              Opt-in canary credentials: a file of fake keys that zn watches ("canary create|status|remove")
   status              Show engine configuration and gateway connectivity
-  version, -V         Show package version
+  version, -V, -v, --version
+                      Show package version
 
 SECRETS (values stay on this machine; agents only see __ZN_<NAME>__ markers):
   secret set NAME     Store a secret (hidden prompt or --clipboard; never as an argument)
-                      [--mode proxy|env|file] [--host H] [--command C]
-  secret list         List stored secrets (names and policy, never values)
+                      [--force] [--mode proxy|env|file] [--host H] [--command C] [--in header|query|body]
+  secret list         List stored secrets (names and policy, never values; alias: secret ls)
   secret allow NAME   Add allowed hosts (--host) or commands (--command) to a secret
+                      [--in header|query|body] [--mode proxy|env|file] [--replace]
   secret approve NAME Approve the first use of a secret by an allowed command
   secret rm NAME      Remove a secret
   secret import FILE  Copy the secret values of a .env file into the vault
+                      [--all] [--keys A,B] [--mode proxy|env|file] [--host H] [--command C] [--force]
   secret adopt TOKEN  Store a value the scrubber detected (e.g. AWS_KEY_1) as a named secret
+                      [--name NAME] [--host H] [--command C]
   env shadow [FILE]   Move .env values into the vault and leave markers in the file
+                      [--all] [--keys A,B] [--mode proxy|env|file] [--host H] [--command C] [--force] [--dry-run]
   env unshadow FILE --backup NAME
                       Put the original values back into FILE from the encrypted copy that env shadow printed
   run -- <command>    Run a command with secrets in its environment (allowed commands only)
@@ -402,7 +408,7 @@ SECRETS (values stay on this machine; agents only see __ZN_<NAME>__ markers):
   hooks install <agent> [--project] [--no-mcp]
                       Install zn's hooks for ${require('../lib/agents').listAdapters().join(', ')}
                       (zn-gate init picks the right setup for each agent)
-  hooks uninstall <agent> [--project]
+  hooks uninstall <agent> [--project] [--no-mcp]
                       Remove zn's hooks for that agent again
   uninstall           Remove zn-gate from this computer in one step: the Claude Code plugin, zn's
                       hooks, wrapped MCP servers. Shows the plan first; the vault is only deleted if
@@ -424,7 +430,7 @@ SECRETS (values stay on this machine; agents only see __ZN_<NAME>__ markers):
                       [--fail-on high|medium|low|none] [--remember]. Read only, nothing is sent
                       reach --history: which secrets your agents kept in their session
                       history (types and counts, never values) [--json] [--max-seconds N]
-  secrets-mcp         Run the "secrets" MCP server (stdio)
+  secrets-mcp         Run the "secrets" MCP server (stdio) [--agent ID]
   hook <agent>        Hook entry point used by agents (reads the event on stdin)
 
 OPTIONS:
@@ -448,7 +454,7 @@ OPTIONS:
 
 VAULT (local, encrypted with age; the key stays in the OS keychain):
   unlock              Unlock the vault for this session [--ttl 8h] [--idle 30m]
-                      [--backend NAME]: macos, windows, libsecret or passphrase
+                      [--backend NAME] [--foreground]: macos, windows, libsecret or passphrase
                       (first run creates it; --passphrase-stdin without a keychain)
   lock                Lock the vault now
   vault status        Show whether the vault exists and is unlocked
@@ -470,6 +476,7 @@ TEAM (zn Team: organization policy and audit upload; needs the vault unlocked):
                       --include-history (also sends the audit records written before you joined)
   team status         Organization, policy version and upload state [--json] [--rules]
   team sync           Download the policy and upload the audit log now
+  team status-report  Accept or stop the organization status report (accept|stop)
   team leave          Disconnect this machine (confirmed outside the agent)
   team managed-config Print the managed settings an admin deploys with MDM (nothing is written)
                       [--agent claude-code|cursor|codex|all] [--os macos|linux|windows|all] [--managed-hooks-only] [--exclusive-mcp] [--json]
@@ -494,6 +501,13 @@ EVIDENCE OPTIONS:
   --until <YYYY-MM-DD> With pack: last UTC day to include (inclusive)
   --port <number>     Set HTTP port for dashboard (default: 3100)
   --tail <number>     Display the last N security records (default: 20)
+  --require-checkpoints  With --verify: fail when a record is not covered by a checkpoint
+  --require-signature    With pack --check: fail when the pack is not signed
+  --expect-key <hex>     With --verify or pack --check: the 64-hex key fingerprint saved off-host
+  --anchor <file>        With --verify: the checkpoint line saved off-host
+  --key-dir <dir>        Folder of the checkpoint keys
+  --print                With checkpoint: print the checkpoint line
+  --rotate               With keygen: rotate the checkpoint keys
 
 EXAMPLES:
   # Set up zn for your coding agents, then see it block a test secret
