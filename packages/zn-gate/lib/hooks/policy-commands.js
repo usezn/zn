@@ -87,6 +87,17 @@ function cdCredentialOperand(w, text, afterCdKeys) {
   if (!cdReadCmds) cdReadCmds = new Set([...READ_ONLY_CMDS].filter((c) => !CD_NOT_READ.includes(c)).concat(CD_READ_EXTRA));
   return cdReadCmds.has(head) || (w.git && /^(?:show|cat-file|diff|log|grep|blame|apply|archive)$/.test(String(w.sub || '')));
 }
+/* sort -oFILE, sort -uoFILE: what stands after the letters of an option of a program that can write, as words of their own. They are judged only as
+   the settings of zn or of an agent: most of them are no file at all. */
+function gluedValues(words) {
+  const out = [];
+  for (const w of words) {
+    if (!w.head || w.redirectTarget || w.input || READ_ONLY_CMDS.has(w.head) || !/^-[A-Za-z][^=]+$/.test(w.text)) continue;
+    const letters = /^-([A-Za-z]{1,3})/.exec(w.text)[1].length;
+    for (let i = 2; i <= letters + 1 && i < w.text.length; i++) out.push({ ...w, text: w.text.slice(i), typed: w.text });
+  }
+  return out;
+}
 function allWords(cmd, posix = false) {
   const out = [];
   let rest = String(cmd);
@@ -1969,7 +1980,7 @@ function bashDenialText(cmd, opts = {}) {
   // Each word is judged with `view`, the options of one of its readings. On Windows a word such as /c/x names one place for Git
   // Bash and WSL and another for PowerShell and cmd (pathReadings): it comes back at the end of the list for its literal
   // reading, and either reading can refuse the command.
-  const queue = withGluedDotenvReadings(withEqualsReadings(listed), opts).map((w) => ({ w, view: opts }));
+  const queue = withGluedDotenvReadings(withEqualsReadings(listed), opts).concat(gluedValues(listed)).map((w) => ({ w, view: opts }));
   const linkedSeen = new Set();
   for (const { w, view, typed } of queue) {
     // --flag=value carries a path too (--kubeconfig=~/.kube/config).
@@ -2007,7 +2018,7 @@ function bashDenialText(cmd, opts = {}) {
     if (typed) text = typed;
     else if (view === opts) {
       for (const o of pathReadings(text, opts)) if (o !== opts) queue.push({ w, view: o });
-      if (text !== w.head && !linkedSeen.has(text) && afterCdKeys.has(w.seq + ':' + w.text) && !onlyEntered(w)) {
+      if (text !== w.head && !linkedSeen.has(text) && afterCdKeys.has(w.seq + ':' + (w.typed || w.text)) && !onlyEntered(w)) {
         linkedSeen.add(text);
         for (const p of linkedAfterCd(text, opts)) queue.push({ w, view: opts, typed: p });
         if ((writing || w.redirectTarget) && !path.isAbsolute(text)) for (const p of settingsLinksNamed(text, opts)) queue.push({ w, view: opts, typed: p });
@@ -2031,6 +2042,7 @@ function bashDenialText(cmd, opts = {}) {
       const e = elsewhereProt.get(text);
       if (e) c = e;
     }
+    if (w.typed && (!c || (c.kind !== 'zn_state' && c.kind !== 'agent_config'))) continue;
     if ((!c || c.kind === 'dotenv' || c.kind === 'keyfile') && (w.git || anyGit)) {
       // git show HEAD:.env, git cat-file -p :app/.env: a secret file read from the repository, not from disk.
       const deny = gitObjectDenial(text, opts) ||
