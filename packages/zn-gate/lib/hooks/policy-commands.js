@@ -17,7 +17,7 @@ module.exports = (function policyCommands(deps) {
     fs, os, path, exists, leadsFar, farPlace, realOf, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
     expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf,
     expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings,
-    bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, linkedAfterCd, forBash, placesOf, openedPlace, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
+    bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, linkedAfterCd, settingsLinksNamed, namesOnDisk, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
     classifyWordOnce, namesDotenv, readDenial, overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial,
     dotenvxGetDenial, dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch,
     scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE, gluedRedirect,
@@ -1031,7 +1031,7 @@ function keychainQuery(cmd, env) {
  * an agent memory or instruction file leaves the notice from instructionWriteNotice in `opts.instructionNotice.hit`.
  */
 function bashDenial(cmd, opts = {}) {
-  return withLookups(() => forBash(opts.powershell !== true, () => bashDenialNow(cmd, opts)));
+  return withLookups(() => forCommand(() => bashDenialNow(cmd, opts)));
 }
 
 function bashDenialNow(cmd, opts) {
@@ -1771,10 +1771,16 @@ function bashDenialText(cmd, opts = {}) {
       const deny = bashDenialOf(code, { ...opts, depth: depth + 1 });
       if (deny) return deny;
     }
-    // env -C .. sh -c 'rm -r .zn': the code runs in the folder that env -C enters.
-    if (readings.some((r) => { const at = ofEnvOrGit(r); return r.some((x, k) => at[k] && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))); })) {
+    // cd in; sh -c 'cat ../x' and env -C .. sh -c 'rm -r .zn': the code runs in the folder that the command enters.
+    const entered = cdBasesOf(readings, opts);
+    if (entered.full) return TOO_MANY_MESSAGE;
+    if (entered.moved) {
       const here = path.resolve(opts.cwd || process.cwd());
-      const dirs = cdBasesOf(readings, opts).dirs.filter((d) => path.resolve(d) !== here);
+      let dirs = entered.dirs.filter((d) => path.resolve(d) !== here);
+      if (dirs.length > 20) {
+        const made = madeByCommand(readings);
+        dirs = dirs.filter((d) => leadsFar(d) !== null || exists(d) || made(d));
+      }
       if (dirs.length > 20) return TOO_MANY_MESSAGE;
       for (const cwd of dirs) {
         for (const code of codes) {
@@ -1841,6 +1847,7 @@ function bashDenialText(cmd, opts = {}) {
   // Where a relative .env path may be read from once the command has changed directory (cd app && cat .env).
   // Each reading is followed on its own, so a cd counts once.
   opts.cdBases = cdBasesOf(readings, opts);
+  if (opts.cdBases.full) return TOO_MANY_MESSAGE;
   {
     // The folder of an env -C that -exec or xargs runs is not where the find starts.
     opts.findBases = /(?:env|git)/i.test(text) && /(?:-exec|-ok|xargs)/i.test(text) ? cdBasesOf(readings, opts, true) : null;
@@ -1930,6 +1937,15 @@ function bashDenialText(cmd, opts = {}) {
   const cdCredential = new Map();
   // The words that stand after a cd of the command (a name before it is judged where it stands, not in the folder the cd leads to).
   const afterCdKeys = wordsAfterCd(readings);
+  // The target of a cd is entered, not read; a word of the text inside $( ) counts as one when the text has it only there.
+  const isCd = (w) => CD_CMDS.has(bareHead(w.head).toLowerCase());
+  const timesOf = (list) => { const n = new Map(); for (const w of list) n.set(w.text, (n.get(w.text) || 0) + 1); return n; };
+  let times = null;
+  const onlyEntered = (w) => {
+    if (w.head !== '') return isCd(w);
+    times = times || { cd: timesOf(readings[0].filter(isCd)), text: timesOf(readings[readings.length - 1]) };
+    return (times.cd.get(w.text) || 0) >= (times.text.get(w.text) || 1);
+  };
   // A word with * ? or [ can match a secret file; the message names a literal file when the command has one too.
   // The command is refused either way, so after a glob only a few more words are resolved on disk to find that file.
   const GLOB_NAME_LOOKAHEAD = 32;
@@ -1986,9 +2002,10 @@ function bashDenialText(cmd, opts = {}) {
     if (typed) text = typed;
     else if (view === opts) {
       for (const o of pathReadings(text, opts)) if (o !== opts) queue.push({ w, view: o });
-      if (text !== w.head && !linkedSeen.has(text) && afterCdKeys.has(w.seq + ':' + w.text)) {
+      if (text !== w.head && !linkedSeen.has(text) && afterCdKeys.has(w.seq + ':' + w.text) && !onlyEntered(w)) {
         linkedSeen.add(text);
         for (const p of linkedAfterCd(text, opts)) queue.push({ w, view: opts, typed: p });
+        if ((writing || w.redirectTarget) && !path.isAbsolute(text)) for (const p of settingsLinksNamed(text, opts)) queue.push({ w, view: opts, typed: p });
         if (overBudget(opts.budget, 0)) return TOO_SLOW_MESSAGE;
       }
     }
@@ -3180,7 +3197,44 @@ function gitObjectDenial(text, opts) {
 const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
 // Interpreters and shells whose code argument can name a file inside quotes or brackets.
 const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
-const CD_BASES_MAX = 16;
+const CD_BASES_MAX = 16; // above it, the places that are not on disk are left out
+const CD_BASES_FULL = 64; // above it, the command is refused
+// Programs that make a folder with a name of the command, and programs that make folders whose names the command does not give.
+const FOLDER_MAKERS = new Set(['mkdir', 'md', 'new-item', 'ni', 'install', 'cp', 'copy', 'copy-item', 'xcopy', 'robocopy', 'mv', 'move', 'move-item', 'ren', 'rename-item', 'rsync', 'ln', 'mklink']);
+const TREE_MAKERS = new Set(['tar', 'bsdtar', 'unzip', '7z', '7za', 'expand-archive', 'npx', 'bunx']);
+const TREE_MAKER_SUBS = { git: /^(?:clone|worktree|checkout|switch|submodule|stash|merge|pull|reset|restore)$/, gh: /^repo$/, hg: /^clone$/, svn: /^(?:checkout|co)$/,
+  npm: /^(?:create|init|exec)$/, pnpm: /^(?:create|init|dlx)$/, yarn: /^(?:create|init|dlx)$/, cargo: /^(?:new|init)$/ };
+
+/* Whether a folder that is not on disk can be there when a cd of the command reaches it: the command makes it. */
+function madeByCommand(readings) {
+  const names = new Map(); // a name -> the commands (their numbers) that give it
+  const inside = new Set(); // "a/b": the command gives b as a folder in a
+  for (const w of readings.flat()) {
+    const prog = programName(bareHead(w.head)).toLowerCase();
+    if (TREE_MAKERS.has(prog) || (Object.hasOwn(TREE_MAKER_SUBS, prog) && TREE_MAKER_SUBS[prog].test(w.text))) return () => true;
+    if (!FOLDER_MAKERS.has(prog)) continue;
+    let above = null;
+    for (const n of keyOf(w.text).split(/[\\/"',]+/)) {
+      if (!n) continue;
+      if (!names.has(n)) names.set(n, new Set());
+      names.get(n).add(w.seq);
+      if (above !== null) inside.add(above + '/' + n);
+      above = n;
+    }
+  }
+  // mkdir a b makes b next to a, not in it.
+  const canHold = (a, b) => inside.has(a + '/' + b) || new Set([...names.get(a), ...names.get(b)]).size > 1;
+  return (dir) => {
+    let below = null;
+    for (let d = dir; !exists(d); d = path.dirname(d)) {
+      const n = keyOf(path.basename(d));
+      if (!names.has(n) || (below !== null && !canHold(n, below))) return false;
+      below = n;
+    }
+    return true;
+  };
+}
+
 /* On Windows the `$` of a share name is part of the name, not a variable: the drive share of this machine (\\localhost\c$\...,
    \\127.0.0.1\c$\..., its own name or the ::1 literal; thisMachine) and the WSL file share (\\wsl$\...), in either separator and
    also with the one leading separator the Windows reading of an unquoted word keeps. Those `$` are taken out before a cd target
@@ -3201,7 +3255,8 @@ function bareHead(h) {
 
 /* The directories a relative path in the command may be read from: the working directory and every place a cd in it
    may lead to (a cd that fails leaves the command where it was, so earlier places stay). `unknown` is set when a cd goes
-   somewhere zn cannot follow (cd -, cd $DIR, cd $(...)); `moved` when the command has any cd at all. */
+   somewhere zn cannot follow (cd -, cd $DIR, cd $(...)): it may also fail, so the places before it stay and a later cd is followed
+   from them. `moved` is set when the command has any cd at all, `full` when it can lead to more places than zn follows. */
 function cdBasesOf(readings, opts, own = false) {
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
@@ -3210,13 +3265,16 @@ function cdBasesOf(readings, opts, own = false) {
   let unknown = false;
   let moved = false;
   let agentsDir = false;
+  let full = false;
+  let made = null;
   for (const words of readings) {
-    if (unknown) break;
+    if (full) break;
     let bases = [cwd];
     // The places before the last cd: cd - and popd lead back there (every place visited stays in `all`).
     let before = null;
     const elsewhere = ofEnvOrGit(words, own);
-    const lost = () => { unknown = true; bases = []; before = null; }; // a later cd with a full path is followed again
+    // The home folder too: cd $(true) and cd $UNSET go there. It is only where a later cd starts from.
+    const lost = (t) => { unknown = true; before = bases; if (/[$`]/.test(t) && !bases.includes(home)) bases = [...bases, home]; };
     for (let k = 0; k < words.length; k++) {
       // Found by its text, not by the command's head, so { cd x; ... } and if cd x; then ... count too.
       // env -C DIR, env --chdir=DIR and git -C DIR run the rest of the command in DIR, like a cd.
@@ -3225,7 +3283,7 @@ function cdBasesOf(readings, opts, own = false) {
       // popd returns to the place before the last cd or pushd of this command; without one it leads where zn cannot see.
       if (word === 'popd' || word === 'pop-location') {
         moved = true;
-        if (!before) { lost(); continue; }
+        if (!before) { lost(''); continue; }
         const back = before;
         before = bases;
         bases = [...new Set([...bases, ...back])];
@@ -3240,11 +3298,12 @@ function cdBasesOf(readings, opts, own = false) {
       }
       moved = true;
       // Each cd followed costs its new places; past the budget, the rest cannot be followed.
-      if (overBudget(opts.budget, bases.length)) { unknown = true; break; }
+      if (overBudget(opts.budget, bases.length)) { full = true; break; }
       // The target: the next word of the same simple command that is not an option (cd -P dir, Set-Location -Path dir).
       let t = chdir !== null ? chdir.replace(/^["']|["']$/g, '') : '~';
       for (let j = k + 1; chdir === null && j < words.length && words[j].seq === words[k].seq; j++) {
-        const x = words[j].text.replace(/^["']|["']$/g, '').replace(/[;)}]+$/, '');
+        const bare = words[j].text.replace(/^["']|["']$/g, '');
+        const x = /\{[^{}]*,[^{}]*\}$/.test(bare) ? bare : bare.replace(/[;)}]+$/, ''); // cd {a,b} keeps its braces
         if (!x || (x.startsWith('-') && x !== '-')) continue;
         if (/^\/d$/i.test(x) && words[j + 1] && words[j + 1].seq === words[k].seq) continue; // cd /d DIR of cmd: an option, not drive D
         t = x;
@@ -3260,16 +3319,22 @@ function cdBasesOf(readings, opts, own = false) {
       const expandedTarget = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
       // The $ of a local share name (c$ of \\localhost\c$, wsl$ of \\wsl$) is part of the name (withoutShareDollar): such a cd is
       // followed, so the place it leads to is judged. Any other $ is a folder zn cannot follow.
-      if (expandedTarget === '-' || /[$`*?[{]/.test(withoutShareDollar(expandedTarget, env))) { lost(); continue; }
+      const dollarless = withoutShareDollar(expandedTarget, env);
+      if (expandedTarget === '-' || /[$`]/.test(dollarless)) { lost(dollarless); continue; }
+      // cd d? and cd {a,b} enter what the shell makes of them, or fail: each folder they can name is followed from every place.
+      let named = null;
+      if (/[*?[{]/.test(dollarless)) {
+        unknown = true;
+        named = (expandBraces(expandedTarget) || []).filter(Boolean).flatMap((x) => (/[*?[]/.test(x) ? bases.flatMap((b) => namesOnDisk(winSpelled(x).text, b, opts.budget, true).slice(0, CD_BASES_MAX).map((n) => n.path)) : [x]));
+      }
       // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
       const spelledTarget = winSpelled(expandedTarget);
-      if (spelledTarget.unresolved) { lost(); continue; }
+      if (spelledTarget.unresolved) { lost(''); continue; }
       // PowerShell and cmd enter `cd /c/x` literally (C:\c\x), Git Bash, Cygwin and WSL as C:\x: both places are bases.
-      const targets = [spelledTarget.text];
-      if (process.platform === 'win32' && spelledTarget.text !== expandedTarget) targets.push(expandedTarget);
-      if (bases.length > CD_BASES_MAX / 2 && targets.every((x) => path.isAbsolute(x))) lost();
-      const next = new Set(bases);
-      for (const target of targets) for (const b of bases.length || !path.isAbsolute(target) ? bases : [cwd]) {
+      const targets = named || [spelledTarget.text];
+      if (!named && process.platform === 'win32' && spelledTarget.text !== expandedTarget) targets.push(expandedTarget);
+      let next = new Set(bases);
+      for (const target of new Set(targets)) for (const b of path.isAbsolute(target) ? [cwd] : bases) {
         const lex = path.resolve(b, target);
         next.add(lex);
         // cd ag, cd -P ag/..: with ag a link into .agents, the real place is the hook folder.
@@ -3283,13 +3348,23 @@ function cdBasesOf(readings, opts, own = false) {
           if (AGENTS_SEG_RE.test(slash(x)) && !AGENTS_SEG_RE.test(slash(lex))) agentsDir = true;
         }
       }
-      if (next.size > CD_BASES_MAX) { lost(); continue; }
+      if (next.size > CD_BASES_MAX) {
+        if (overBudget(opts.budget, next.size)) { full = true; break; }
+        made = made || madeByCommand(readings);
+        next = new Set([...next].filter((d) => d === cwd || d === home || leadsFar(d) !== null || exists(d) || made(d)));
+      }
+      if (next.size > CD_BASES_FULL) { full = true; break; }
       before = bases;
       bases = [...next];
       for (const d of bases) all.add(d);
     }
   }
-  return { dirs: [...all], unknown, moved, agentsDir };
+  let dirs = [...all];
+  if (dirs.length > CD_BASES_MAX && !full) {
+    if (overBudget(opts.budget, dirs.length)) full = true;
+    else { made = made || madeByCommand(readings); dirs = dirs.filter((d) => d === cwd || leadsFar(d) !== null || exists(d) || made(d)); }
+  }
+  return { dirs, unknown: unknown || full, moved, agentsDir, full };
 }
 
 /* A .env path the working directory alone does not settle: one built while the command runs ($DIR/.env, $(...)/.env),

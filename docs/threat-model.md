@@ -79,7 +79,7 @@ reads, command output, search results, MCP results and pasted prompts.
 | **Restoring an old `secrets.age`, with or without its old `audit.jsonl`** | The log still verifies against the older checkpoint, so the check passes. Detecting it needs an anchor outside `~/.zn` (a Team upload of the log is one). |
 | **Records of the last minute if the vault process is killed** | The vault saves its checkpoint every minute and when it locks. Records written after the last save can be cut without notice if the process is killed before the next save. |
 | **Someone who can write to the decision log (`~/.zn/evidence.jsonl`) cuts its end off or rewrites it as a whole** | The log is chained with plain SHA-256 and has no key, so the check cannot tell. `evidence --verify` still passes after the log is cut at a record boundary, or after every record is changed and the chain is recomputed from the start; it catches a record changed or removed in the middle. The vault audit log is different: it is keyed and checkpointed. Mitigation: `evidence --verify` prints the record count and the tip hash; keep them somewhere else (a ticket, another machine) and compare later. An evidence pack carries the same tip hash in `chain.json`, and `evidence pack --check` re-checks a pack against its manifest, which is itself not signed. |
-| **A symbolic link or a Windows short name that points at a protected file** | The read checks for secret files read the text of a path; they do not look at the disk. A link such as `notes.txt` that points at `.env` or `~/.ssh/id_rsa`, or a short name such as `PROGRA~1`, is not recognised as the protected file. Keep secrets in the vault or outside the project folder. Only the protection of `~/.zn` and of the agents' own configuration files, described below, resolves links: the coding-agent hooks of the npm package follow them to the real path. |
+| **A symbolic link or a Windows short name that points at a protected file** | The coding-agent hooks of the npm package follow a link in a path that the call writes out: a relative or full path, one that starts with `~` or `$HOME`, a pattern or a brace list, a path with `..`, the working folder of the call, and a name after a `cd` whose folder the command tells. They do not see a folder or a name that is only known while the command runs, the links that a recursive search such as `grep -R` meets on its way, or what a script opens, and a Windows short name such as `PROGRA~1` is not always recognised. The text checks (`evaluate`, the Python package, the gateway) read the text of a path and do not look at the disk. Keep secrets in the vault or outside the project folder. |
 
 zn-gate is not a sandbox, and how much it sees depends on the agent (see
 [compat.md](compat.md)). Hooks are a guardrail: a determined process can find another
@@ -98,7 +98,10 @@ command (a path built inside a script, in inline code such as
 `python -c "open(...)"`, or with a variable set earlier in the same command) is
 not seen. For these files and folders, paths are checked after `~`, variables and symlinks are resolved,
 and globs and brace lists are checked against the files that exist now and
-against the names they could match.
+against the names they could match. A name after a `cd` is checked in every folder
+the command can be in, also when the `cd` fails. When the folder is only known while the
+command runs (`cd "$(...)"`), zn looks for a link with that name in the project, in the
+home folder and in the folders the command names; a link anywhere else is not seen.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,

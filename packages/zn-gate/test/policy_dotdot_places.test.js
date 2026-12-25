@@ -230,6 +230,30 @@ test('a name after a cd that is a link is judged by the file it opens', { skip }
   assert.notEqual(await write('../notes'), 'ask');
 });
 
+test('a write in a folder that zn cannot know is refused when a link with that name leads to the settings of an agent', { skip }, (t) => {
+  const o = tree(t);
+  fs.mkdirSync(o.at('.claude'));
+  fs.writeFileSync(o.at('.claude', 'settings.json'), '{}\n');
+  fs.writeFileSync(o.at('other', 'notes.txt'), 'x\n');
+  fs.symlinkSync('../.claude/settings.json', o.at('proj', 'plain'));
+  fs.symlinkSync('../other/notes.txt', o.at('proj', 'notes'));
+  fs.symlinkSync('.claude/settings.json', o.at('homelink'));
+  for (const c of ['cd "$D"; echo x > plain', 'cd "$D"; echo x > ../plain', 'cd "$(echo in)"; echo x | tee ../../plain', 'cd "$D"; echo x > homelink']) assert.equal(typeof policy.bashDenial(c, o), 'string', c);
+  for (const c of ['cd "$D"; echo x > ../notes', 'cd "$D"; echo x > out.txt', 'cd "$(echo in)" && npm test > ../out.txt', 'cd "$D"; cat ../plain']) assert.equal(policy.bashDenial(c, o), null, c);
+});
+
+test('many folders of one command: the ones that are not there are left out, the ones it makes are not', { skip }, (t) => {
+  const o = tree(t);
+  fs.mkdirSync(o.at('proj', 'in'));
+  fs.writeFileSync(o.at('other', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  fs.symlinkSync('../other/.env', o.at('proj', 'plain'));
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  assert.equal(policy.bashDenial('mkdir ' + names.join(' ') + '; ' + names.map((n) => 'cd ' + n + '; npm i; cd ..; ').join('') + 'cat package.json', o), null);
+  const failed = Array.from({ length: 8 }, (_, i) => 'cd no' + i + '; ').join('');
+  assert.equal(typeof policy.bashDenial(failed + 'mkdir new; cd new; cat ../plain', o), 'string');
+  assert.equal(typeof policy.bashDenial(failed + 'git clone https://example.com/x.git; cd x; cat ../plain', o), 'string');
+});
+
 test('a folder under two names is searched once', { skip }, async (t) => {
   const o = tree(t);
   fs.writeFileSync(o.at('other', 'notes.txt'), 'x\n');

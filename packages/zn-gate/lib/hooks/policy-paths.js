@@ -646,21 +646,22 @@ function resolvedOf(p, opts = {}) {
   return resolvedPlacesOf(p, opts)[0];
 }
 
-let bashNow = false;
-/** Runs `check` as part of the check of a Bash command, or not (placesOf). */
-function forBash(on, check) {
-  const before = bashNow;
-  bashNow = on;
-  try { return check(); } finally { bashNow = before; }
+let commandNow = false;
+/** Runs `check` as the check of a command (placesOf). */
+function forCommand(check) {
+  const before = commandNow;
+  commandNow = true;
+  try { return check(); } finally { commandNow = before; }
 }
 
 /**
  * The place by the text of a typed path and, when a ".." after a link goes to another one, that one too. Windows and its programs go by the
- * text, and the programs of Git Bash, Cygwin and MSYS2 follow the link first: there the second place counts only for a Bash command (forBash).
+ * text, and the programs of Git Bash, Cygwin and MSYS2 follow the link first, whatever shell starts them: there the second place counts for every
+ * command (forCommand), and not for the file tools of an agent.
  */
 function placesOf(text, cwd) {
   const abs = path.resolve(cwd, text);
-  const physical = process.platform === 'win32' && !bashNow ? null : physicalDotDot(text, cwd);
+  const physical = process.platform === 'win32' && !commandNow ? null : physicalDotDot(text, cwd);
   return physical && physical !== abs ? [abs, physical] : [abs];
 }
 
@@ -680,23 +681,87 @@ function resolvedPlacesOf(p, opts = {}) {
 }
 
 /**
+ * What a pattern names on disk from the folder `base`: { path, link }, `link` when the name itself is a link. Only folders, and links that
+ * lead to one, with `foldersOnly`. Every look costs budget; past it the caller refuses the command.
+ */
+function namesOnDisk(pattern, base, budget, foldersOnly = false) {
+  const root = path.isAbsolute(pattern) ? path.parse(pattern).root : base;
+  let found = [{ path: root, link: false }];
+  const segs = pattern.slice(path.isAbsolute(pattern) ? root.length : 0).split(/[\\/]+/).filter(Boolean);
+  segs.forEach((seg, i) => {
+    if (!/[*?[]/.test(seg)) { found = found.map((d) => ({ path: joinTyped(d.path, seg), link: false })); return; }
+    const re = globRegExp(keyOf(seg));
+    const next = [];
+    for (const d of found) {
+      if (leadsFar(d.path) !== null) continue; // on another computer: not looked up
+      let entries;
+      try { entries = fs.readdirSync(d.path, { withFileTypes: true }); } catch (_) { continue; }
+      if (overBudget(budget, 1 + entries.length)) break;
+      for (const e of entries) {
+        if ((e.name[0] === '.' && seg[0] !== '.') || !re.test(keyOf(e.name))) continue;
+        if ((foldersOnly || i < segs.length - 1) && !e.isDirectory() && !e.isSymbolicLink()) continue;
+        const at = joinTyped(d.path, e.name);
+        if (foldersOnly && i === segs.length - 1 && e.isSymbolicLink() && !mayBeFolder(at)) continue;
+        next.push({ path: at, link: e.isSymbolicLink() });
+      }
+    }
+    found = next;
+  });
+  return found;
+}
+
+/**
  * The full paths a relative name stands for after a cd of the command, when a link is on the way: such a name says nothing about the
  * file it opens, so it is judged as if that path was typed. A cd that cannot be followed may lead to the home folder.
  */
 function linkedAfterCd(text, opts) {
   const bases = opts.cdBases;
-  if (!bases || !bases.moved || path.isAbsolute(text) || /^[~$`%\\]/.test(text) || GLOB_RE.test(text)) return [];
+  if (!bases || !bases.moved || path.isAbsolute(text) || /^[~$`%\\]/.test(text)) return [];
   const cwd = path.resolve(opts.cwd || process.cwd());
   const real = (p) => realOf(p, fs.realpathSync.native);
   const out = [];
+  const add = (p, plain) => {
+    const at = process.platform === 'win32' ? placesOf(p, cwd).pop() : p; // there realpath goes by the text
+    // A folder that the command makes is not there yet: what is above it is found by the text.
+    const opened = real(at) || real(path.resolve(at)) || path.join(real(path.dirname(at)) || path.dirname(at), path.basename(at));
+    if (opened !== plain) out.push(p);
+  };
+  // tee {a,b} and cat x* name each file that the shell makes of them.
+  const names = GLOB_RE.test(text) ? (expandBraces(text) || []).filter((n) => n && !path.isAbsolute(n)) : [text];
   for (const b of new Set([...bases.dirs, ...(bases.unknown ? [opts.home || os.homedir()] : [])])) {
     if (b === cwd) continue;
+    for (const name of names) {
+      if (overBudget(opts.budget, 1)) return out;
+      if (!/[*?[]/.test(name)) { add(joinTyped(b, name), path.join(real(b) || b, name)); continue; }
+      const straight = new Map(); // a folder -> its real place when no link leads to it
+      for (const n of namesOnDisk(name, b, opts.budget)) {
+        const dir = path.dirname(n.path);
+        if (!straight.has(dir)) straight.set(dir, (real(dir) || dir) === path.join(real(b) || b, path.dirname(name)));
+        if (n.link || !straight.get(dir)) add(n.path, null);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * A name written after a cd that zn cannot follow: the links with that name in the folders zn knows (the project, the home folder and the folders
+ * of the command) that lead to the settings of zn or of an agent. Only the name is looked up there; no folder is listed.
+ */
+function settingsLinksNamed(text, opts) {
+  const bases = opts.cdBases;
+  if (!bases || !bases.unknown || /[$`%*?[{]/.test(text)) return [];
+  const name = path.basename(text);
+  const cwd = path.resolve(opts.cwd || process.cwd());
+  const out = [];
+  if (!name || name === '..') return out;
+  for (const b of new Set([cwd, projectRootOf(cwd), opts.home || os.homedir(), ...bases.dirs])) {
+    if (!b || leadsFar(b) !== null) continue;
     if (overBudget(opts.budget, 1)) break;
-    const p = joinTyped(b, text);
-    const plain = path.join(real(b) || b, text);
-    const at = process.platform === 'win32' ? placesOf(p, cwd).pop() : p; // there realpath goes by the text
-    const opened = real(at) || path.join(real(path.dirname(at)) || path.dirname(at), path.basename(at));
-    if (opened !== plain) out.push(p);
+    const p = joinTyped(b, name);
+    try { if (!fs.lstatSync(p).isSymbolicLink()) continue; } catch (_) { continue; }
+    const c = classifyPath(p, opts);
+    if (c && (c.kind === 'zn_state' || c.kind === 'agent_config')) out.push(p);
   }
   return out;
 }
@@ -1725,7 +1790,7 @@ const SHELL_PATCH_WRITES_RE = /^\*\*\* (?:(?:Add|Update) File|Move to): (.+)$/gm
     GPG_AGENT_WORD_RE, GPG_AGENT_HIDDEN_INPUT_RE, GPG_AGENT_RUN_OPTION_RE, GPG_AGENT_SAFE_CONTROL,
     GPG_AGENT_HIDDEN_INPUT_MESSAGE, ENV_REF_RE, keyOf, expandEnv, contextOf, withContext, homeRelClass, protectedElsewhere,
     CD_READ_KINDS, ZN_STATE_NAME_RE, CRED_HOME_DIRS, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings, bothReadings,
-    UNRESOLVED_MESSAGE, resolvedOf, resolvedOrDeny, joinTyped, inFolder, linkedAfterCd, forBash, placesOf, openedPlace, physicalDotDot, classifyPath, GLOB_RE, expandBraces, braceWords,
+    UNRESOLVED_MESSAGE, resolvedOf, resolvedOrDeny, joinTyped, inFolder, linkedAfterCd, settingsLinksNamed, namesOnDisk, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, GLOB_RE, expandBraces, braceWords,
     braceShellWords, globClassEnd, globClassSource, globRegExp, GLOB_WORK_MAX, globClass, globOnDisk, classifyWord,
     classifyWordOnce, namesDotenv,
     overBudget, NOT_A_FILE, readHead, credentialDenial, agentConfigDenial, loaderEnvWriteDenial,

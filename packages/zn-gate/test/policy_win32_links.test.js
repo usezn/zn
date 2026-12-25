@@ -37,13 +37,18 @@ test('a command that goes up after a link is judged where Git Bash opens the fil
   for (const c of ['cat s/../notes.txt', 'cat ~/proj/s/../notes.txt', 'echo x > s/../notes.txt', 'cd in && cat ../s/../notes.txt', 'cat in/../notes.txt']) assert.equal(policy.bashDenial(c, o), null, c);
 });
 
-test('PowerShell and the file tools go by the text, as Windows does', { skip }, (t) => {
+test('a command of PowerShell or cmd is judged at both places too, because it can start a Git Bash program', { skip }, (t) => {
+  const o = { ...tree(t), powershell: true };
+  for (const c of ['bash -c "cat s/../.env"', 'cat.exe s/../.env', "& 'C:\\Program Files\\Git\\usr\\bin\\cat.exe' s/../.env", 'Get-Content s\\..\\.env', 'cd in; cat.exe ../s/../.env',
+    'Pop-Location; cd in; cat.exe ../s/../.env', 'cd nope; cd in; bash -c "cat ../s/../.env"', 'Set-Content z\\..\\config.json x']) assert.equal(typeof policy.bashDenial(c, o), 'string', c);
+  for (const c of ['Get-Content s\\..\\notes.txt', 'cat.exe s/../notes.txt', 'Pop-Location; cd in; cat.exe ../s/../notes.txt', 'cd nope; cd in; bash -c "cat ../s/../notes.txt"']) assert.equal(policy.bashDenial(c, o), null, c);
+});
+
+test('the file tools go by the text, as Windows does', { skip }, (t) => {
   const o = tree(t);
-  assert.equal(policy.bashDenial('Get-Content s\\..\\.env', { ...o, powershell: true }), null);
   assert.equal(policy.readDenial(o.cwd + '\\s\\..\\.env', o), null);
   assert.deepEqual(policy.placesOf('s\\..\\.env', o.cwd), [path.join(o.cwd, '.env')]);
   fs.writeFileSync(path.join(o.cwd, '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
-  assert.equal(typeof policy.bashDenial('Get-Content s\\..\\.env', { ...o, powershell: true }), 'string');
   assert.equal(typeof policy.readDenial(o.cwd + '\\s\\..\\.env', o), 'string');
 });
 
