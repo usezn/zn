@@ -724,6 +724,25 @@ If the log's chain does not verify, the pack is still written, `chain.json` says
 
 For the same log, the npm and PyPI packages write the same `records.jsonl`, `chain.json`, `controls.md` and `README.txt`, byte for byte. These differ: `summary.json` and `manifest.json` carry `generator` (the name and version of the package that wrote them), `manifest.json` also carries `pack_time_utc`, and it holds the hash of `summary.json`, so it differs whenever `summary.json` does. With `--format ocsf`, each event in `records.ocsf.jsonl` carries `metadata.product.version`, the version of the package that wrote it, so that file matches only when both packages are the same version, and its hash in `manifest.json` follows.
 
+#### Signed checkpoints
+
+```bash
+zn-gate evidence keygen [--rotate] [--key-dir DIR]
+zn-gate evidence checkpoint [--print] [--key-dir DIR]
+zn-gate evidence --verify [--require-checkpoints] [--anchor FILE] [--expect-key HEX] [--key-dir DIR]
+zn-gate evidence pack --check DIR [--require-signature] [--expect-key HEX] [--key-dir DIR]
+```
+
+Optional. Keys stay on this machine. The steps, what a checkpoint proves, and the key rules are in [signed evidence checkpoints](evidence-checkpoints.md).
+
+- `evidence keygen`: create the local Ed25519 + ML-DSA-65 keys and sign the first checkpoint. `--rotate` replaces the keys: it signs a handoff checkpoint with the old key, then signs the first checkpoint with the new key. If a rotation stops half way, run `evidence keygen --rotate` again.
+- `evidence checkpoint`: sign a checkpoint of the current ledger tip. `--print` prints the latest checkpoint line and does not write a new one.
+- `--require-checkpoints`: with `--verify`, fail when a record is not covered by a checkpoint.
+- `--anchor FILE`: with `--verify`, compare the ledger with a checkpoint line saved off-host.
+- `--expect-key HEX`: with `--verify` or `pack --check`, require this 64-hex key fingerprint.
+- `--require-signature`: with `pack --check`, fail when the pack is not signed.
+- `--key-dir DIR`: folder of the checkpoint keys. Default `~/.zn/keys/`, or `$ZN_HOME/keys/` when `ZN_HOME` is set.
+
 ### `why`
 
 ```bash
