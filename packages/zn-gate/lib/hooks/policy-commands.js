@@ -138,7 +138,6 @@ const LANDED_NAME_RE = /^(?:settings[^/]*|hooks|mcp_config|config)\.json$/i;
 const LANDED_NAMES = ['settings.json', 'settings.local.json', 'hooks.json', 'mcp_config.json', 'config.json'];
 // PowerShell and cmd.exe end the name of a folder with a backslash (copy a .gemini\ -Force), which a POSIX shell joins to what follows. In double
 // quotes (".gemini\") only for a word that begins with the quote, so the \" inside a message stays as it is.
-const GNU_COPY = process.platform === 'linux' || process.platform === 'win32'; // elsewhere -S after the operands is one more name
 const ENDS_IN_BACKSLASH_RE = /\\(?=[\s;&|)}<>])/g;
 const QUOTED_BACKSLASH_RE = /(?<![^\s=:,(])("[^"\n]*)\\"(?=[\s;&|)}<>]|$)/g;
 // A } that is not quoted at the end of a word: the end of a PowerShell block ({ Copy-Item a .gemini }), or a letter of a name.
@@ -151,6 +150,28 @@ function targetOption(t) {
   const long = /^(--t[a-z-]*)(?:=(.*))?$/.exec(t);
   if (long) return '--target-directory'.startsWith(long[1]) ? [t, long[2] || ''] : null;
   return /^-[A-RT-Za-fh-lnp-su-z]*t(.*)$/.exec(t);
+}
+// The letters of each program that take no value and do not change what its operands are.
+const PLAIN_LETTERS = { cp: 'abdfilLnPpRrsTuvx', mv: 'bfinTuv', install: 'bcCpsvT', ln: 'bdFfiLnPrsTv' };
+/* cp settings.json backup/ -S .gemini: whether the last word can only be the suffix of a backup. It holds for a command that is nothing but one of
+   these programs, letters of its list, plain names and one -S or --suffix with its value at the end, in the GNU programs, which read an option after
+   the operands (not with POSIXLY_CORRECT). The value must not be a folder that is there, nor a link: a copy of several names needs one. */
+function endsInSuffix(cmd, opts) {
+  if (process.platform !== 'linux' && process.platform !== 'win32') return false;
+  if (typeof cmd !== 'string' || cmd.length > 4096 || !/^[A-Za-z0-9_./ \t-]+$/.test(cmd)) return false;
+  const cwd = opts.cwd;
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || process.env.POSIXLY_CORRECT !== undefined || (opts.env && opts.env.POSIXLY_CORRECT !== undefined)) return false;
+  const words = cmd.split(/[ \t]+/).filter(Boolean);
+  const isSuffix = (w) => w === '-S' || w === '--suffix';
+  const value = words[words.length - 1];
+  if (words.length < 5 || !Object.hasOwn(PLAIN_LETTERS, words[0]) || !isSuffix(words[words.length - 2]) || !/^\.?[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(value)) return false;
+  let names = 0;
+  for (const w of words.slice(1, -2)) {
+    if (w[0] !== '-') names++;
+    else if (w.length < 2 || [...w.slice(1)].some((c) => !PLAIN_LETTERS[words[0]].includes(c))) return false;
+  }
+  if (names < 2 || leadsFar(cwd) !== null) return false;
+  try { const st = fs.lstatSync(cwd + path.sep + value); return !st.isDirectory() && !st.isSymbolicLink(); } catch (e) { return e.code === 'ENOENT'; }
 }
 function landedValues(readings, opts, cmd) {
   const out = [];
@@ -169,7 +190,6 @@ function landedValues(readings, opts, cmd) {
     const name = progs[at];
     const windows = /^(?:copy|xcopy|robocopy|move)$/.test(name);
     let dest = null; // { w, text }: the word that names the destination folder, and the folder
-    let suffix = false; // the word before this one is -S, so this one is the suffix of a backup and not a folder
     let option = false; // the word before this one is an option, so this one can be its value
     const operands = [];
     for (let i = at + 1; i < seg.length; i++) {
@@ -177,11 +197,8 @@ function landedValues(readings, opts, cmd) {
       const t = w.text;
       if (!t || w.redirectTarget || w.input) continue;
       if (windows && /^\/[A-Za-z-]+(?::.*)?$/.test(t)) continue; // copy /y
-      if (suffix && operands.length > 1) { option = suffix = false; continue; }
-      suffix = false;
       if (t[0] !== '-' || t === '-') { operands.push({ w, text: t, option }); option = false; continue; }
       option = true;
-      suffix = GNU_COPY && /^(?:-[A-Za-z]*S|--suffix)$/.test(t) && /^g?(?:cp|mv|ln|install)$/.test(name);
       const ps = COPY_PS.has(name) ? /^-des[a-z]*(?::(.*))?$/i.exec(t) : null;
       const psPath = COPY_PS.has(name) ? /^-(?:path|literalpath|lp):(.+)$/i.exec(t) : null;
       const dir = windows || name === 'rsync' || /-item$|^(?:cpi|mi)$/.test(name) ? null : targetOption(t);
@@ -253,7 +270,7 @@ function landedValues(readings, opts, cmd) {
       const note = seg.findIndex((x) => typed(x)[0] === '#');
       const cut = note < 0 ? seg : seg.slice(0, note);
       for (const words of note >= 0 && (process.platform === 'win32' || seg[note].raw === undefined || seg.some((x) => CMD_COPY_RE.test(x.text))) ? [cut, seg] : [cut]) {
-        copy(words);
+        copy(opts.endsInSuffix ? words.slice(0, -2) : words);
         const end = words.findIndex((x) => ENDS_IN_BRACE_RE.test(typed(x)));
         if (end > 0) copy(words.slice(0, end).concat({ ...words[end], text: words[end].text.replace(/\}+$/, '') }).filter((x) => x.text));
       }
@@ -1216,7 +1233,8 @@ function bashDenial(cmd, opts = {}) {
   return withLookups(() => forCommand(() => bashDenialNow(cmd, opts)));
 }
 
-function bashDenialNow(cmd, opts) {
+function bashDenialNow(cmd, given) {
+  const opts = { ...given, endsInSuffix: endsInSuffix(cmd, given) };
   let found = bashDenialOf(cmd, opts) || levelDenial(cmd, opts);
   // A substitution zn cannot work out is judged last, so a command that is refused for another reason keeps that message.
   if (!found && /\$\(|`/.test(String(cmd || ''))) {

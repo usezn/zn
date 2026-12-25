@@ -11,12 +11,13 @@ const path = require('path');
 const { tempDir } = require('./helpers/tmp');
 const policy = require('../lib/hooks/policy');
 
-const lay = (t) => {
+const lay = (t, folders = ['.gemini', '.github/copilot', 'sub/.claude']) => {
   const home = path.join(fs.realpathSync(tempDir(t, 'zn-ends-')), 'users', 'me');
   const proj = path.join(home, 'proj');
-  for (const d of ['.gemini', '.github/copilot', 'sub/.claude', 'backup', '#dir']) fs.mkdirSync(path.join(proj, d), { recursive: true });
+  for (const d of [...folders, 'backup', '#dir']) fs.mkdirSync(path.join(proj, d), { recursive: true });
   for (const d of ['.', '#dir']) fs.writeFileSync(path.join(proj, d, 'settings.json'), '{}\n');
-  return (c, powershell = false) => policy.bashDenial(c, { home, cwd: proj, powershell, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home } }) !== null;
+  const refuses = (c, powershell = false) => policy.bashDenial(c, { home, cwd: proj, powershell, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home } }) !== null;
+  return Object.assign(refuses, { home, proj });
 };
 const FOLDERS = ['.gemini', '.gemini/', '.github/copilot', 'sub/.claude/'];
 
@@ -59,11 +60,54 @@ test('the closing brace of a block is not the destination', (t) => {
   assert.deepEqual(open, []);
 });
 
-test('the suffix of a backup is not a destination, and the folder before it still is', { skip: !['linux', 'win32'].includes(process.platform) && 'another cp' }, (t) => {
-  const refuses = lay(t);
+const GNU = { skip: !['linux', 'win32'].includes(process.platform) && 'another cp' };
+
+test('the value of -S at the end of one plain copy is the suffix of a backup', GNU, (t) => {
+  const refuses = lay(t, []);
   for (const p of ['cp', 'mv', 'ln', 'install']) {
-    for (const o of ['-S .gemini', '--suffix .gemini', '-bS .gemini']) assert.equal(refuses(`${p} settings.json backup/ ${o}`), false, p + ' ' + o);
-    for (const c of [`${p} settings.json .gemini/ -S .bak`, `${p} -S .bak settings.json .gemini/`, `${p} settings.json -S .bak .gemini/`, `${p} settings.json backup/ -v .gemini/`, `${p} settings.json -S .bak -t .gemini`, `${p} settings.json x -S .bak .gemini/`]) assert.equal(refuses(c), true, c);
+    for (const c of [`${p} settings.json backup/ -S .gemini`, `${p} settings.json backup/ --suffix .gemini`, `${p} -v settings.json\tbackup/  -S .gemini `]) assert.equal(refuses(c), false, c);
+    for (const c of [`${p} settings.json .gemini -S .bak`, `${p} settings.json .gemini/ --suffix .bak`, `${p} -S .bak settings.json .gemini/`]) assert.equal(refuses(c), true, c);
+  }
+});
+
+test('in every other command the last name is judged as a destination', (t) => {
+  const letters = { cp: ['t', 'S', 'g'], mv: ['t', 'S'], install: ['t', 'S', 'm', 'o', 'g', 'd', 'D'], ln: ['t', 'S'] };
+  for (const folders of [['.gemini'], []]) {
+    const refuses = lay(t, folders);
+    const open = [];
+    for (const p of ['cp', 'mv', 'ln', 'install']) for (const S of ['-S', '--suffix']) {
+      for (const c of [`${p} -- settings.json a.txt ${S} .gemini`, `${p} settings.json -- a.txt ${S} .gemini`, `${p} settings.json "--" a.txt ${S} .gemini`, `${p} settings.json a.txt -S ${S} .gemini`, `${p} settings.json a.txt --suffix ${S} .gemini`,
+        `POSIXLY_CORRECT=1 ${p} settings.json a.txt ${S} .gemini`, `env POSIXLY_CORRECT=1 ${p} settings.json a.txt ${S} .gemini`, `export POSIXLY_CORRECT=1; ${p} settings.json a.txt ${S} .gemini`, `export POSIXLY_CORRECT=1\n${p} settings.json a.txt ${S} .gemini`,
+        `${p} settings.json a.txt $O ${S} .gemini/`, `${p} settings.json a.txt ${S} "" .gemini/`, `${p} settings.json a.txt ${S} {.gemini/,x}`, `${p} settings.json a.txt ${S} .gemini/`, `${p} settings.json a.txt - ${S} .gemini`, `${p} settings.json a.txt --strip-program ${S} .gemini`,
+        `${p} settings.json a.txt --backup ${S} .gemini`, `(${p} settings.json a.txt ${S} .gemini)`, `ls; ${p} settings.json a.txt ${S} .gemini`, ...letters[p].filter((l) => l !== 't').map((l) => `${p} -v${l} settings.json a.txt ${S} .gemini`)]) if (!refuses(c)) open.push(c);
+    }
+    for (const c of ['cp settings.json a.txt -SS .gemini/', 'cp settings.json a.txt -SbakS .gemini/', 'cp settings.json a.txt -bSS .gemini/', 'cp settings.json a.txt -bS .gemini']) if (!refuses(c)) open.push(c);
+    assert.deepEqual(open, []);
+  }
+});
+
+test('a suffix that is a folder or a link in the working folder, or a folder that is not known, ends the exception', (t) => {
+  const c = 'cp settings.json backup/ -S .gemini';
+  assert.equal(lay(t, ['.gemini'])(c), true);
+  const linked = lay(t, []);
+  let made = true;
+  try { fs.symlinkSync(path.join(linked.proj, 'backup'), path.join(linked.proj, '.gemini'), 'junction'); } catch (_) { made = false; }
+  if (made) assert.equal(linked(c), true);
+  const refuses = lay(t, []);
+  assert.equal(policy.bashDenial(c, { home: refuses.home, cwd: 'proj', env: {} }) !== null, true);
+  assert.equal(policy.bashDenial(c, { home: refuses.home, cwd: refuses.proj, env: { POSIXLY_CORRECT: '' } }) !== null, true);
+  process.env.POSIXLY_CORRECT = '1';
+  try { assert.equal(refuses(c), true); } finally { delete process.env.POSIXLY_CORRECT; }
+});
+
+test('the reading of the suffix is fast on long commands', (t) => {
+  const refuses = lay(t, []);
+  const took = (c) => { const at = process.hrtime.bigint(); refuses(c); return Number(process.hrtime.bigint() - at) / 1e6; };
+  took('ls');
+  for (const tail of [' -S .gemini', ' x']) {
+    const words = took('cp ' + 'a '.repeat(10000) + 'b' + tail);
+    const one = took('cp ' + 'a'.repeat(200000) + ' b' + tail);
+    assert.ok(words < 15000 && one < 15000, words + ' ms, ' + one + ' ms');
   }
 });
 
