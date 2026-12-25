@@ -138,8 +138,12 @@ const LANDED_NAME_RE = /^(?:settings[^/]*|hooks|mcp_config|config)\.json$/i;
 const LANDED_NAMES = ['settings.json', 'settings.local.json', 'hooks.json', 'mcp_config.json', 'config.json'];
 // PowerShell and cmd.exe end the name of a folder with a backslash (copy a .gemini\ -Force), which a POSIX shell joins to what follows. In double
 // quotes (".gemini\") only for a word that begins with the quote, so the \" inside a message stays as it is.
-const ENDS_IN_BACKSLASH_RE = /\\(?=[\s;&|)])/g;
-const QUOTED_BACKSLASH_RE = /(?<![^\s=:,(])("[^"\n]*)\\"(?=[\s;&|)]|$)/g;
+const GNU_COPY = process.platform === 'linux' || process.platform === 'win32'; // elsewhere -S after the operands is one more name
+const ENDS_IN_BACKSLASH_RE = /\\(?=[\s;&|)}<>])/g;
+const QUOTED_BACKSLASH_RE = /(?<![^\s=:,(])("[^"\n]*)\\"(?=[\s;&|)}<>]|$)/g;
+// A } that is not quoted at the end of a word: the end of a PowerShell block ({ Copy-Item a .gemini }), or a letter of a name.
+const ENDS_IN_BRACE_RE = /^[^{}'"]*\}+$/;
+const CMD_COPY_RE = /^(?:.*[\\/])?(?:copy|xcopy|robocopy|move)(?:\.exe)?$/i;
 const LANDED_INNER_RE = /^(?:copilot|hooks|antigravity|antigravity-cli|config|cli|policy\.d)$/i;
 /* The folder in -tDIR, -vtDIR, --target-directory=DIR or a shorter spelling of it: ['', DIR], with '' for DIR when it is the next word. The letters
    that take a value (install -oroot) end the search. */
@@ -165,6 +169,7 @@ function landedValues(readings, opts, cmd) {
     const name = progs[at];
     const windows = /^(?:copy|xcopy|robocopy|move)$/.test(name);
     let dest = null; // { w, text }: the word that names the destination folder, and the folder
+    let suffix = false; // the word before this one is -S, so this one is the suffix of a backup and not a folder
     let option = false; // the word before this one is an option, so this one can be its value
     const operands = [];
     for (let i = at + 1; i < seg.length; i++) {
@@ -172,8 +177,11 @@ function landedValues(readings, opts, cmd) {
       const t = w.text;
       if (!t || w.redirectTarget || w.input) continue;
       if (windows && /^\/[A-Za-z-]+(?::.*)?$/.test(t)) continue; // copy /y
+      if (suffix && operands.length > 1) { option = suffix = false; continue; }
+      suffix = false;
       if (t[0] !== '-' || t === '-') { operands.push({ w, text: t, option }); option = false; continue; }
       option = true;
+      suffix = GNU_COPY && /^(?:-[A-Za-z]*S|--suffix)$/.test(t) && /^g?(?:cp|mv|ln|install)$/.test(name);
       const ps = COPY_PS.has(name) ? /^-des[a-z]*(?::(.*))?$/i.exec(t) : null;
       const psPath = COPY_PS.has(name) ? /^-(?:path|literalpath|lp):(.+)$/i.exec(t) : null;
       const dir = windows || name === 'rsync' || /-item$|^(?:cpi|mi)$/.test(name) ? null : targetOption(t);
@@ -238,7 +246,17 @@ function landedValues(readings, opts, cmd) {
     while (i < reading.length) {
       let j = i;
       while (j < reading.length && reading[j].seq === reading[i].seq) j++;
-      copy(reading.slice(i, j));
+      const seg = reading.slice(i, j);
+      // A word that begins with # is a comment, and the operands end there. In cmd.exe it is a name, so there both readings are
+      // judged, and also where the words come from inside quotes and it is not known how they were typed.
+      const typed = (x) => (x.raw === undefined ? x.text : x.raw);
+      const note = seg.findIndex((x) => typed(x)[0] === '#');
+      const cut = note < 0 ? seg : seg.slice(0, note);
+      for (const words of note >= 0 && (process.platform === 'win32' || seg[note].raw === undefined || seg.some((x) => CMD_COPY_RE.test(x.text))) ? [cut, seg] : [cut]) {
+        copy(words);
+        const end = words.findIndex((x) => ENDS_IN_BRACE_RE.test(typed(x)));
+        if (end > 0) copy(words.slice(0, end).concat({ ...words[end], text: words[end].text.replace(/\}+$/, '') }).filter((x) => x.text));
+      }
       i = j;
     }
   }
@@ -261,7 +279,7 @@ function allWords(cmd, posix = false) {
       const w = scan.words[k];
       const raw = rest.slice(w.start, w.end);
       const found = redirectionsOf(raw, posix === WIN_SEPARATOR_READING);
-      const at = { head, seq: guard, sub, gitArgs, git: gi >= 0, opAfter: scan.operator };
+      const at = { head, seq: guard, sub, gitArgs, git: gi >= 0, opAfter: scan.operator, raw };
       // The file of a redirection. On Windows a drive path after `>` is taken as typed: its backslashes are separators, not escapes.
       const file = (piece, op) => {
         const typed = op.out && /^[A-Za-z]:\\/.test(piece) && !/['"]/.test(piece);

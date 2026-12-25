@@ -119,8 +119,9 @@ as `busybox cp` or one whose name is in a variable; a file unpacked or downloade
 settings folder (`tar -C`, `unzip -d`, `cpio -p`, `scp`, `curl --output-dir`); a copy
 that brings the source folder with it (`cp --parents`, `rsync -R`, `xcopy /s` with a
 pattern), one with more than 64 options with a value after the folder, and, in
-PowerShell or cmd, a folder that ends in a backslash right before a closing brace, a
-comment or a redirection; and what a script writes.
+PowerShell, one in a block that opens on the same line after `try`, `else`, `function`,
+`%`, `ForEach-Object`, `Invoke-Command`, `.` or `=`, or one with a block comment
+(`<# note #>`) beside the folder; and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,
