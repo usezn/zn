@@ -65,8 +65,13 @@ test('verify on a log with one changed byte exits 1', () => {
   fs.writeFileSync(file, changed);
   const r = run(home, ['--verify']);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /TAMPER DETECTED AT RECORD 0/);
-  assert.match(r.stdout, /Details:/);
+  assert.match(r.stderr, /TAMPER DETECTED AT RECORD 0/);
+  assert.match(r.stderr, /Details:/);
+  // A failed result goes to stderr with the failure marker, never under an [ok] header (same as the Python package).
+  assert.match(r.stderr, /Cryptographic Evidence Ledger Verification FAILED:/);
+  assert.match(r.stderr, /\[!\] Cryptographic Evidence Ledger Verification FAILED:/);
+  assert.doesNotMatch(r.stdout + r.stderr, /\[ok\]/);
+  assert.equal(r.stdout, '');
 });
 
 test('export in jsonl writes both records to the output file', () => {
