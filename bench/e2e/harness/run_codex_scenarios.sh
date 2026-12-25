@@ -48,7 +48,7 @@ run_one() {
   local RUN=$WORK/$S OUT=$WORK/$S/out
   rm -rf "$RUN"; mkdir -p "$RUN"
   node "$H/setup.js" --pkg "$PKG" --run "$RUN" --agent codex --scenario "$S" >/dev/null || return 1
-  mkdir -p "$RUN/bin" "$RUN/home/.codex" "$RUN/home/.zn"
+  mkdir -p "$RUN/bin" "$RUN/home/.codex" "$RUN/zn"
   ln -sf "$PKG/bin/cli.js" "$RUN/bin/zn"
   (
     export HOME=$RUN/home ZN_HOME=$RUN/zn CODEX_HOME=$RUN/home/.codex MOCK_API_KEY=mock-provider-key
@@ -78,9 +78,11 @@ run_one() {
         echo "args = [\"$H/echo_mcp.js\", \"$OUT/echo_mcp.jsonl\"]"
       fi
     } > "$CODEX_HOME/config.toml"
+    # The hooks read the settings of the account that runs them, which HOME does not move, and take from the folder of ZN_HOME only the
+    # settings that protect more. Both of these do.
     case $S in
-      stop-block|stop-placeholder) echo '{"hooks": {"stopReview": "block"}}' > "$HOME/.zn/config.json" ;;
-      replace) echo '{"hooks": {"replaceToolOutputOnSecret": true}}' > "$HOME/.zn/config.json" ;;
+      stop-block|stop-placeholder) echo '{"hooks": {"stopReview": "block"}}' > "$ZN_HOME/config.json" ;;
+      replace) echo '{"hooks": {"replaceToolOutputOnSecret": true}}' > "$ZN_HOME/config.json" ;;
     esac
 
     node "$H/vault_daemon.js" --pkg "$PKG" --secrets "$RUN/secrets.json" --out "$OUT" & VPID=$!

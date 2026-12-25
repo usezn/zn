@@ -81,6 +81,10 @@ server received instead of against what was sent. Run them with
 These cases pair with the weekly compatibility check, which compares fresh runs
 with the committed evidence.
 
+None of them needs a network: the provider, the MCP server and the vault run on the
+same computer. They were run on Codex CLI 0.179.0 with every interface but the
+loopback one off, and with a network, with the same result.
+
 ## Files
 
 - `<agent>/summary.txt`: every tool call and the result the model got, as the provider received them (fake values would show as `<<LEAK:NAME>>`).
