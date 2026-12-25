@@ -93,8 +93,9 @@ test('the hook process has the guard: what a check would forget does not leave i
     "  const fs = require('fs');",
     "  for (const n of ['existsSync', 'statSync', 'lstatSync', 'realpathSync', 'readdirSync', 'openSync', 'readFileSync']) try { fs[n](p); } catch (_) { /* refused */ }",
     "  try { fs.realpathSync.native(p); } catch (_) { /* refused */ }",
-    "  require('child_process').spawnSync('git', ['status'], { cwd: p });",
-    "  require('child_process').spawnSync('git', ['-C', p, 'status']);",
+    '  const programs = require(' + JSON.stringify(path.join(__dirname, '..', 'lib', 'programs.js')) + ');',
+    "  programs.spawnSync('git', ['status'], { cwd: p });",
+    "  programs.spawnSync('git', ['-C', p, 'status']);",
     '  return real(p, o);',
     '};',
   ].join('\n'));
@@ -157,7 +158,7 @@ test('the guard refuses every file call and program on another computer, and not
   const spy = watchFar();
   const undo = installFarGuard();
   try {
-    const cp = require('child_process');
+    const cp = require('../lib/programs');
     for (const far of [FAR + 'x', Buffer.from(FAR + 'x'), ...links]) {
       assert.equal(fs.existsSync(far), false);
       for (const n of ['statSync', 'realpathSync', 'readdirSync', 'openSync', 'readFileSync', 'accessSync', 'opendirSync', 'createReadStream']) assert.throws(() => fs[n](far), { code: 'EACCES' }, n + ' ' + far);
@@ -184,7 +185,7 @@ test('the guard refuses every file call and program on another computer, and not
     // A share the session works in is open: the call reaches the (spied) disk.
     assert.deepEqual(spy.asked, []);
     files.nearTo([FAR + 'app']);
-    assert.equal(fs.existsSync(FAR + 'x'), false);
+    assert.throws(() => fs.statSync(FAR + 'x'), { code: 'ENOENT' });
     // On Windows the name is read once before the call, as a link there can lead to a third computer; elsewhere /net is not there, so it ends sooner.
     assert.equal(spy.asked.length, WIN ? 2 : 1);
   } finally { files.nearTo([]); undo(); spy.stop(); }

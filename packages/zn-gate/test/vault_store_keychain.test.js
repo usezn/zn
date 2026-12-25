@@ -13,7 +13,7 @@ const path = require('path');
 
 // No test may reach a real keychain helper: keychain.js keeps its own reference to
 // spawnSync from load time, so the recorder is put in place before it is required.
-const childProcess = require('child_process');
+const childProcess = require('../lib/programs');
 const helperCalls = [];
 const realSpawnSync = childProcess.spawnSync;
 childProcess.spawnSync = (cmd) => { helperCalls.push(cmd); return { error: Object.assign(new Error('blocked in tests'), { code: 'EBLOCKED' }) }; };

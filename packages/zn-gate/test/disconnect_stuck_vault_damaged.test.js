@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const childProcess = require('child_process');
+const childProcess = require('../lib/programs');
 const realSpawnSync = childProcess.spawnSync;
 childProcess.spawnSync = () => ({ error: Object.assign(new Error('blocked in tests'), { code: 'EBLOCKED' }) });
 const keychain = require('../lib/vault/keychain');

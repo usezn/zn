@@ -42,7 +42,7 @@
  */
 
 const fs = require('fs');
-const { spawnSync } = require('child_process');
+const { spawnSync } = require('../programs');
 const { fileURLToPath } = require('url');
 const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('../nest-limits');
 const os = require('os');

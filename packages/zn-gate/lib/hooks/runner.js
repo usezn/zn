@@ -3663,7 +3663,7 @@ const LATE_FILES = ['agents/launcher.js', 'canary.js', 'instruction-signatures.j
 // The rules of the hooks and what they require. hooks_rules_late.test.js compares this list with what a require of policy.js loads.
 const RULE_FILES = [
   'hooks/policy.js', 'hooks/policy-paths.js', 'hooks/policy-shell.js', 'hooks/policy-commands.js', 'hooks/level-readings.js', 'loader-env.js',
-  'path-outside.js', 'shell-vars.js', 'win-path.js', 'zn-command.js', 'exe.js', 'broker/dotenv.js', 'broker/files.js', 'broker/markers.js',
+  'path-outside.js', 'shell-vars.js', 'win-path.js', 'zn-command.js', 'exe.js', 'broker/dotenv.js', 'broker/files.js', 'broker/markers.js', 'programs.js',
 ];
 
 /**

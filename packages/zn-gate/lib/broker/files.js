@@ -9,12 +9,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-// child_process is loaded on the first git call: most hook calls never ask git, and loading it costs a few milliseconds.
-let spawnSyncLazy = null;
-function spawnSync(...args) {
-  if (!spawnSyncLazy) spawnSyncLazy = require('child_process').spawnSync;
-  return spawnSyncLazy(...args);
-}
+const { spawnSync } = require('../programs');
 
 function existingDir(p) {
   let cur = path.resolve(p);
@@ -78,14 +73,20 @@ const shareOf = (p) => (SHARE_RE.exec(spelled(p)) || [''])[0].replace(/\/+/g, '/
 
 // The folders the agent said the session works in (nearTo). They may be on a share, which is open already.
 let near = [];
-// What each name of this computer leads to, kept for the whole life of a hook process (keepFar) and not only during one check.
+/*
+ * The folders of this computer already seen to be real ones (not links), kept for the whole life of a hook process (keepFar): each file call
+ * of a hook asks about every folder above the file, and they are nearly always the same few. A name that is not there, a link and a file are
+ * asked about again each time, as a new link in their place is an everyday event. Turning a folder into a link in the milliseconds a hook
+ * runs takes a program of the same user that waits for it. Asking again would not stop that one: it can do it between the look and the
+ * use of the path, and open the connection itself. The name of a path is judged at every call, so nearTo changes nothing of what is kept here.
+ */
 let kept = null;
+let chains = null; // of those, the ones with only real folders above them: a name in one is the only thing left to ask about
 function nearTo(dirs) {
   near = dirs.filter((d) => typeof d === 'string' && d !== '');
   drives = null;
-  if (kept) kept.clear();
 }
-function keepFar(on) { kept = on ? new Map() : null; }
+function keepFar(on) { kept = on ? new Set() : null; chains = on ? new Set() : null; }
 
 /** The folders whose share is looked up as before: the session's (without one, the folder this process runs in), the home folder of the
  *  account (HOME can be set by a project) and the one zn is installed in. */
@@ -104,14 +105,17 @@ function ownFolders() {
  */
 const DRIVE_RE = /^(?:[\\/]{2}[?.][\\/])?([A-Za-z]):/;
 let drives = null;
+let system = null; // where Windows is: it does not move while a process runs, so it is asked once
+function systemFolder() {
+  if (system === null) try { system = fs.realpathSync.native('\\\\?\\GLOBALROOT\\SystemRoot\\System32'); } catch (_) { system = 'C:'; } // the system does not say
+  return system;
+}
 function otherDrive(p, own) {
   const d = DRIVE_RE.exec(p);
   if (!d) return false;
   if (!own) {
     if (!drives) {
-      const places = [process.execPath, ...ownFolders()];
-      try { places.push(fs.realpathSync.native('\\\\?\\GLOBALROOT\\SystemRoot\\System32')); } catch (_) { places.push('C:'); } // the system does not say
-      const letters = places.map((f) => DRIVE_RE.exec(f || ''));
+      const letters = [process.execPath, systemFolder(), ...ownFolders()].map((f) => DRIVE_RE.exec(f || ''));
       drives = new Set(letters.filter(Boolean).map((m) => m[1].toLowerCase()));
     }
     own = drives;
@@ -146,7 +150,10 @@ function linkedFar(p, steps) {
   try {
     const own = fs.lstatSync(p, { throwIfNoEntry: false });
     if (!own) return NOT_THERE;
-    if (!own.isSymbolicLink()) return null;
+    if (!own.isSymbolicLink()) {
+      if (kept && own.isDirectory()) kept.add(p);
+      return null;
+    }
   } catch (_) { return null; }
   try { to = fs.readlinkSync(p); } catch (_) { return p; } // a link nobody can read: not looked up
   if (farPath(to)) return to;
@@ -165,11 +172,18 @@ function leadsFar(p) {
   return far === NOT_THERE ? null : far;
 }
 
+/** leadsFar in one word: 'far', 'missing' when the disk has just said that there is no such name, or null. */
+function lookAt(p) {
+  const far = follow(p, { left: 40 });
+  if (far === NOT_THERE) return lookups ? null : 'missing'; // during a check it can be an earlier answer
+  return far === null ? null : 'far';
+}
+
 /** leadsFar, or NOT_THERE when `p` does not exist. In a Windows device path the links are looked for below the place it names (DEVICE_ROOT_RE). */
 function follow(p, steps) {
   const abs = path.resolve(p);
   if (farPath(abs)) return abs;
-  const known = lookups ? lookups.far : kept;
+  const known = lookups ? lookups.far : null;
   if (known) {
     const before = known.get(abs);
     if (before !== undefined) return before;
@@ -177,25 +191,30 @@ function follow(p, steps) {
     const above = known.get(abs.slice(0, last));
     if (above === NOT_THERE) return above;
     if (above === null) { // the folder was followed already: only the last name is new
-      const far = lookups && knownMissing(abs) ? NOT_THERE : linkedFar(abs, steps);
+      const far = knownMissing(abs) ? NOT_THERE : linkedFar(abs, steps);
       known.set(abs, far);
       return far;
     }
   }
+  if (chains && !known && chains.has(path.dirname(abs))) return linkedFar(abs, steps);
   const device = process.platform === 'win32' ? DEVICE_ROOT_RE.exec(abs) : null;
   const root = device ? device[0] : path.parse(abs).root;
   const parts = abs.slice(root.length).split(path.sep).filter(Boolean);
   let cur = root;
+  let real = chains !== null;
   for (let i = 0; i < parts.length; i++) {
     cur = cur.endsWith(path.sep) ? cur + parts[i] : cur + path.sep + parts[i];
     let far = known ? known.get(cur) : undefined;
-    if (far === undefined) {
+    if (far === undefined && kept && kept.has(cur)) far = null;
+    else if (far === undefined) {
       if (lookups && knownMissing(cur)) return NOT_THERE;
       far = linkedFar(cur, steps);
       if (known) known.set(cur, far);
     }
     if (far === NOT_THERE) return far; // and nothing below it is
     if (far !== null) return path.join(far, ...parts.slice(i + 1));
+    real = real && kept.has(cur);
+    if (real) chains.add(cur);
   }
   return null;
 }
@@ -351,4 +370,4 @@ function writeFileAtomic(file, data, mode = 0o600) {
   }
 }
 
-module.exports = { farPath, leadsFar, farPlace, otherDrive, nearTo, keepFar, exists, realOf, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };
+module.exports = { farPath, leadsFar, lookAt, farPlace, otherDrive, nearTo, keepFar, exists, realOf, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };
