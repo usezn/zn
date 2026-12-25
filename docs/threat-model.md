@@ -109,7 +109,9 @@ patterns `.?` and `.*` where the shell lets them match `..` (sh, and bash before
 a `cd` that a loop or a function repeats, and a folder taken from the folder stack
 (`dirs`); a link to these settings that is joined to an option after a comma or after
 more than eight letters, and a path with a space joined after more than eight letters;
-and what a script writes.
+a copy into a settings folder when another program gives the names (`xargs`,
+`find -exec`), when the same command makes the files first, or when a folder is copied
+whole with such settings inside it; and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,

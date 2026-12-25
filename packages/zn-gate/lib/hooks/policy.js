@@ -85,7 +85,7 @@ const {
   UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, linkedAfterCd, settingsLinksNamed, namesOnDisk, ruleNames, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
   classifyWordOnce, namesDotenv, readDenial,
   overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial, dotenvxGetDenial,
-  dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch, scanFirstCommand,
+  dotenvShellWriteDenial, writtenByProgram, commandWordAt, instructionWriteInWords, instructionWriteInPatch, scanFirstCommand,
   REDIRECT_OP_WORD_RE, redirectionsOf, dequoteFragment,
   SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS, DOTENV_RUNNERS, DOTENV_DEFAULT_FILE,
   DOTENV_CASCADE, cascadeFilesIn, DOTENVX_NO_LOAD_SUBS, DOTENVX_KEYS_SUBS, DOTENV_KEYS_FILE, DOTENVX_KNOWN_SUBS,

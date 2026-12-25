@@ -19,7 +19,7 @@ module.exports = (function policyCommands(deps) {
     expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings,
     bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, linkedAfterCd, settingsLinksNamed, namesOnDisk, ruleNames, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
     classifyWordOnce, namesDotenv, readDenial, overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial,
-    dotenvxGetDenial, dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch,
+    dotenvxGetDenial, dotenvShellWriteDenial, writtenByProgram, commandWordAt, instructionWriteInWords, instructionWriteInPatch,
     scanFirstCommand, REDIRECT_OP_WORD_RE, redirectionsOf,
     dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS, DOTENV_RUNNERS,
     DOTENV_DEFAULT_FILE, DOTENV_CASCADE, cascadeFilesIn, DOTENVX_NO_LOAD_SUBS, DOTENVX_KEYS_SUBS, DOTENV_KEYS_FILE,
@@ -124,6 +124,104 @@ function gluedValues(words) {
     const brace = end > PATH_LONGEST ? text.indexOf('{') : -1;
     if (brace > 1) for (const k of [brace, Math.max(2, text.slice(0, brace).search(/[^\s,=]*$/))]) values.add(text.slice(k));
     for (const v of values) if (v) out.push({ ...w, text: v, typed: text });
+  }
+  return out;
+}
+/* cp settings.json .gemini/, install, rsync, Copy-Item -Destination: the files that a copy, a move or a link leaves in its destination folder under the
+   name they have, as words of their own (.gemini/settings.json). They are judged only as the settings of an agent, so only the names that such a
+   file can have are kept, with the first .json name for the folders where every one counts. The names of a pattern, and those in a folder copied by
+   its contents (x/.) or as the inner part of a settings folder (copilot into .github), are read from the disk. Not seen: names that come from
+   another program (xargs, find -exec) or that are not on the disk yet, and a folder copied whole that has such settings inside it. */
+const COPY_CMDS = new Set(['cp', 'gcp', 'mv', 'gmv', 'install', 'ginstall', 'rsync', 'ln', 'gln', 'copy', 'xcopy', 'robocopy', 'copy-item', 'cpi', 'move', 'move-item', 'mi']);
+const COPY_PS = new Set(['copy', 'copy-item', 'cpi', 'cp', 'move', 'move-item', 'mi', 'mv']);
+const LANDED_NAME_RE = /^(?:settings[^/]*|hooks|mcp_config|config)\.json$/i;
+const LANDED_NAMES = ['settings.json', 'settings.local.json', 'hooks.json', 'mcp_config.json', 'config.json'];
+const LANDED_INNER_RE = /^(?:copilot|hooks|antigravity|antigravity-cli|config|cli|policy\.d)$/i;
+function landedValues(readings, opts) {
+  const out = [];
+  const seen = new Set();
+  const ctx = contextOf(opts);
+  const bases = [...new Set([path.resolve(ctx.cwd), ...((opts.cdBases && opts.cdBases.dirs) || [])])];
+  const onDisk = new Map();
+  const namesIn = (pattern) => {
+    if (!onDisk.has(pattern)) onDisk.set(pattern, bases.flatMap((b) => namesOnDisk(pattern, b, opts.budget)).map((n) => path.basename(n.path)));
+    return onDisk.get(pattern);
+  };
+  const copy = (seg) => {
+    const progs = seg.map((x) => x.text.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, ''));
+    const at = commandWordAt(seg, progs);
+    if (at < 0 || !COPY_CMDS.has(progs[at])) return;
+    const name = progs[at];
+    const windows = /^(?:copy|xcopy|robocopy|move)$/.test(name);
+    let dest = null; // { w, text }: the word that names the destination folder, and the folder
+    const operands = [];
+    for (let i = at + 1; i < seg.length; i++) {
+      const w = seg[i];
+      const t = w.text;
+      if (!t || w.redirectTarget || w.input) continue;
+      if (windows && /^\/[A-Za-z-]+(?::.*)?$/.test(t)) continue; // copy /y
+      if (t[0] !== '-' || t === '-') { operands.push({ w, text: t }); continue; }
+      const ps = COPY_PS.has(name) ? /^-des[a-z]*(?::(.*))?$/i.exec(t) : null;
+      const psPath = COPY_PS.has(name) ? /^-(?:path|literalpath|lp):(.+)$/i.exec(t) : null;
+      const dir = windows || name === 'rsync' || /-item$|^(?:cpi|mi)$/.test(name) ? null : /^(?:--target-directory(?:=|$)|-[A-Za-su-z]*t)(.*)$/.exec(t);
+      const value = ps ? ps[1] || '' : dir ? dir[1] : null;
+      if (psPath) operands.push({ w, text: psPath[1] });
+      else if (value) dest = { w, text: value };
+      else if (value === '' && i + 1 < seg.length) { i++; dest = { w: seg[i], text: seg[i].text }; }
+    }
+    const named = operands.flatMap((o) => (expandBraces(o.text) || [o.text]).map((text) => ({ w: o.w, text })));
+    let sources = named;
+    if (name === 'robocopy') {
+      // robocopy FROM TO [names]
+      if (named.length < 2) return;
+      dest = named[1];
+      sources = named.length > 2 ? named.slice(2) : [{ w: named[0].w, text: named[0].text + '/*' }];
+    } else if (!dest) {
+      if (name === 'ln' && named.length === 1) dest = { w: named[0].w, text: '.' };
+      else if (named.length < 2) return;
+      else { dest = named[named.length - 1]; sources = named.slice(0, -1); }
+    }
+    if (name === 'rsync' && /^[^\\/]{2,}:/.test(dest.text)) return; // to another computer
+    const folder = dest.text.replace(/[\\/]+$/, '') || '/';
+    const land = (n) => {
+      const text = folder === '/' ? '/' + n : folder + '/' + n;
+      const key = dest.w.seq + '\0' + text;
+      if (!seen.has(key)) { seen.add(key); out.push({ ...dest.w, text, typed: dest.w.text }); }
+    };
+    let anyJson = false;
+    const keep = (n, inner = '') => {
+      if (LANDED_NAME_RE.test(n)) land(inner + n);
+      else if (!anyJson && /\.json$/i.test(n) && !/^opencode\.json$/i.test(n)) { anyJson = true; land(inner + n); }
+    };
+    const done = new Set();
+    for (const s of sources) {
+      for (const one of COPY_PS.has(name) && s.text.includes(',') ? s.text.split(',') : [s.text]) {
+        if (!one || done.has(one)) continue;
+        done.add(one);
+        const src = slash(expandEnv(expandHome(one, ctx.home), ctx.env).text);
+        const contents = /(?:^|\/)\.{1,2}\/*$/.test(src) || (name === 'rsync' && src.endsWith('/'));
+        const bare = src.replace(/\/+$/, '');
+        const last = bare.slice(bare.lastIndexOf('/') + 1);
+        if (contents) { for (const n of namesIn((bare || '/') + '/*')) keep(n); continue; }
+        if (/[*?[]/.test(last)) {
+          const re = globRegExp(keyOf(last));
+          if (!anyJson || LANDED_NAMES.some((n) => re.test(n))) for (const n of namesIn(bare)) keep(n);
+          continue;
+        }
+        keep(last);
+        if (LANDED_INNER_RE.test(last)) for (const n of namesIn(bare + '/*')) keep(n, last + '/');
+        if (name === 'xcopy') for (const n of namesIn(bare + '/*')) keep(n);
+      }
+    }
+  };
+  for (const reading of readings) {
+    let i = 0;
+    while (i < reading.length) {
+      let j = i;
+      while (j < reading.length && reading[j].seq === reading[i].seq) j++;
+      copy(reading.slice(i, j));
+      i = j;
+    }
   }
   return out;
 }
@@ -2009,7 +2107,7 @@ function bashDenialText(cmd, opts = {}) {
   // Each word is judged with `view`, the options of one of its readings. On Windows a word such as /c/x names one place for Git
   // Bash and WSL and another for PowerShell and cmd (pathReadings): it comes back at the end of the list for its literal
   // reading, and either reading can refuse the command.
-  const queue = withGluedDotenvReadings(withEqualsReadings(listed), opts).concat(gluedValues(listed)).map((w) => ({ w, view: opts }));
+  const queue = withGluedDotenvReadings(withEqualsReadings(listed), opts).concat(gluedValues(listed), landedValues(readings, opts)).map((w) => ({ w, view: opts }));
   const linkedSeen = new Set();
   for (const { w, view, typed } of queue) {
     // --flag=value carries a path too (--kubeconfig=~/.kube/config).
