@@ -9,12 +9,13 @@ them.
 
 ## The short version
 
-1. Update the package: `npm install -g zn-gate` (and `pip install -U zn-gate` if
-   you use the Python package). If you only ever run `npx -y zn-gate ...`, there
-   is nothing to update.
+1. Update the package: `npm install -g zn-gate` (and, in the virtual environment,
+   `.venv/bin/pip install -U zn-gate` if you use the Python package). If you only
+   ever run `npx -y zn-gate ...`, there is nothing to update.
 2. Look up your old and new versions in [the table below](#what-each-release-asks-you-to-do).
    Most releases need nothing more.
-3. Run `zn-gate check`. Every agent that is set up should say **OK**.
+3. Run `zn-gate check`. For the npm package, every agent that is set up should say
+   **OK**. The Python package's `check` tests the Python guard only.
 
 The hook launchers of `zn hooks install` keep the SHA-256 of zn-gate's hook
 runner, and of every other zn-gate file the hook loads (the code and data under
@@ -44,9 +45,9 @@ that fixes it.
 | Method | Command | Then |
 |---|---|---|
 | npm (global install) | `npm install -g zn-gate` | Run `zn-gate check`. |
-| pip (Python package) | `pip install -U zn-gate` | Run `zn-gate check`. |
+| pip (Python package) | In the virtual environment: `.venv/bin/pip install -U zn-gate` (Windows: `.venv\Scripts\pip install -U zn-gate`). Bare `pip install` outside a virtual environment is refused on macOS with Homebrew Python and on recent Debian or Ubuntu. | Run `zn-gate check`. It tests the Python guard only. For agent hooks, run `npx -y zn-gate check`. |
 | npx | `npx -y zn-gate ...` | Nothing to update. |
-| Claude Code plugin | `/plugin` inside Claude Code, or `claude plugin update zn-gate@usezn` in your terminal | Start a new Claude Code session. |
+| Claude Code plugin | The marketplace is pinned to a tag that never moves, so `/plugin` and `claude plugin update zn-gate@usezn` do not move it. Follow [the plugin steps below](#run-zn-hooks-install-agent-again-when-a-release-changes-the-hook). | Start a new Claude Code session. |
 
 ## Run `zn hooks install <agent>` again when a release changes the hook
 
