@@ -114,8 +114,11 @@ more than eight letters; a file that the text of a `sed` or `awk` program names 
 link or after a `cd`; a copy into a settings folder when another program gives the
 names (`xargs`, `find -exec`), when the same command makes the files first and a pattern
 or the contents of a folder bring them, when a folder is copied whole with such
-settings inside it, or when the copy runs through another program such as `busybox cp` or
-one whose name is in a variable; and what a script writes.
+settings inside it, or when the copy runs through another program such as `busybox cp`
+or one whose name is in a variable; a copy that brings the source folder with it
+(`cp --parents`, `rsync -R`, `xcopy /s` with a pattern), one with more than 64 options
+that take a value, and, in PowerShell or cmd, a folder that ends in a backslash right
+before a closing brace, a comment or a redirection; and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,
