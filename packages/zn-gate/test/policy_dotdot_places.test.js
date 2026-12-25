@@ -309,3 +309,20 @@ test('thirty folders of a project one after the other are allowed in every usual
     }
   }
 });
+
+test('the same runs are allowed in a project below a folder whose name begins with a dot, and its settings folders are still judged', (t) => {
+  const names = ('api web core docs client ui auth db worker shared types config server mobile admin utils billing search email queue gateway logger ' +
+    'scripts infra examples plugins icons themes testing legacy').split(' ');
+  for (const under of ['.local/src', '.cache/work', 'AppData/Local/Temp']) {
+    const home = path.join(fs.realpathSync(tempDir(t, 'zn-many-')), 'me');
+    const proj = path.join(home, under, 'proj');
+    for (const n of names) fs.mkdirSync(path.join(proj, n), { recursive: true });
+    fs.mkdirSync(path.join(proj, '.gemini'));
+    const judge = (c) => policy.bashDenial(c, { home, cwd: proj, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home } });
+    for (const form of [(d) => `cd ${d} && true; cd ..; `, (d) => `(cd ${d} && true); `]) {
+      const chain = names.map(form).join('');
+      assert.equal(judge(chain + 'npm test'), null, under + ' ' + form('X'));
+      for (const end of ['mkdir .gemini/config; cd .gemini/config; echo x > hooks.json', 'mkdir -p .zcode/cli; cd .zcode/cli; echo x > config.json']) assert.ok(judge(chain + end), under + ' ' + form('X') + end);
+    }
+  }
+});

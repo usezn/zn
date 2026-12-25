@@ -446,7 +446,7 @@ function homeRelClass(rel, fold) {
 let namesOfRules = null;
 /* Whether a rule can know a folder that is not on disk by its name. `on` is the nearest folder on disk above it and `names` the missing
    names below that one. A rule starts at a name with a "." in front (.claude, .github) or at one of its own first names (gemini-cli); its
-   other names (config, hooks, plugins) count only below such a folder. The protected paths of this call are compared as whole paths. */
+   other names (config, hooks, plugins) count only right below such a folder, with no other name in between, as no rule skips one. The protected paths of this call are compared as whole paths. */
 function ruleNames(opts) {
   if (!namesOfRules) {
     const first = new Set();
@@ -469,8 +469,8 @@ function ruleNames(opts) {
     const low = names.map((n) => n.toLowerCase());
     const top = slash(on).toLowerCase().replace(/\/+$/, '');
     if (paths.some((p) => p === top + '/' + low[0] || p.startsWith(top + '/' + low[0] + '/'))) return names;
-    let below = top.split('/').some(starts);
-    return names.map((n, k) => { const s = starts(low[k]); const known = s || (below && inner.has(low[k])); below = below || s; return known ? n : ''; });
+    let below = top.split('/').reduce((b, n) => starts(n) || (b && inner.has(n)), false);
+    return names.map((n, k) => { const s = starts(low[k]); below = s || (below && inner.has(low[k])); return below ? n : ''; });
   };
 }
 
