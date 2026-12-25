@@ -101,24 +101,26 @@ and globs and brace lists are checked against the files that exist now and
 against the names they could match. A name after a `cd` is checked in every folder the
 command can be in, also when the `cd` fails. A redirection joined to a file name, a name
 joined to an option (`sort -oFILE`), and a file copied into one of those folders under the
-name it has (`cp settings.json .gemini/`) count as writes too. Still not seen: a write after a `cd` whose
-folder the command only works out while it runs (such as `cd "$DIR"`), when the link is
-not in the project, in your home folder or in a folder that the command names; a path
-that starts with `$OLDPWD`, `~-`, a cut of `$PWD` such as `${PWD%/*}`, or a variable
-that the same command sets; a link or a folder that the same command makes or copies,
-and a link that leads to a folder that is not there until the command makes it; the
-patterns `.?` and `.*` where the shell lets them match `..` (sh, and bash before 5.2);
-a `cd` that a loop or a function repeats, and a folder taken from the folder stack
-(`dirs`); a link to these settings that is joined to an option after a comma or after
-more than eight letters; a file that the text of a `sed` or `awk` program names through a
-link or after a `cd`; a copy into a settings folder when another program gives the
-names (`xargs`, `find -exec`), when the same command makes the files first and a pattern
-or the contents of a folder bring them, when a folder is copied whole with such
-settings inside it, or when the copy runs through another program such as `busybox cp`
-or one whose name is in a variable; a copy that brings the source folder with it
-(`cp --parents`, `rsync -R`, `xcopy /s` with a pattern), one with more than 64 options
-that take a value, and, in PowerShell or cmd, a folder that ends in a backslash right
-before a closing brace, a comment or a redirection; and what a script writes.
+name it has (`cp settings.json .gemini/`) count as writes too. Still not seen: a write
+after a `cd` whose folder the command only works out while it runs (such as
+`cd "$DIR"`), when the link is not in the project, in your home folder or in a folder
+that the command names; a path that starts with `$OLDPWD`, `~-`, a cut of `$PWD` such as
+`${PWD%/*}`, or a variable that the same command sets; a link or a folder that the same
+command makes or copies, and a link that leads to a folder that is not there until the
+command makes it; the patterns `.?` and `.*` where the shell lets them match `..` (sh,
+and bash before 5.2); a `cd` that a loop or a function repeats, and a folder taken from
+the folder stack (`dirs`); a link to these settings that is joined to an option after a
+comma or after more than eight letters; a file that the text of a `sed` or `awk` program
+names through a link or after a `cd`; a copy into a settings folder when another program
+gives the names (`xargs`, `find -exec`), when the same command makes the file and a
+pattern (`d/*`) or the contents of a folder (`d/.`) brings it, when a folder is copied
+whole with such settings inside it, or when the copy runs through another program such
+as `busybox cp` or one whose name is in a variable; a file unpacked or downloaded into a
+settings folder (`tar -C`, `unzip -d`, `cpio -p`, `scp`, `curl --output-dir`); a copy
+that brings the source folder with it (`cp --parents`, `rsync -R`, `xcopy /s` with a
+pattern), one with more than 64 options with a value after the folder, and, in
+PowerShell or cmd, a folder that ends in a backslash right before a closing brace, a
+comment or a redirection; and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,
