@@ -55,6 +55,9 @@ Python, `@openai/codex` and `opencode-ai` system-wide):
 powershell -ExecutionPolicy Bypass -File bench\e2e\windows\install_and_run.ps1 -Pkg packages\zn-gate -Out C:\e2e-out
 ```
 
+Run it in an account that has no `.zn` folder in its home, whatever `USERPROFILE` or `ZN_HOME` say: each run
+makes that folder with fake values and deletes it at the end. If it is already there, the run stops and leaves it as it was.
+
 With the tools already installed:
 
 ```powershell

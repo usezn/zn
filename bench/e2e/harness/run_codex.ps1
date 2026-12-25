@@ -31,7 +31,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Run 'bin'), $CodexHome | O
 Write-Utf8NoBom (Join-Path $Run 'bin\zn.cmd') ("@echo off`r`n`"$NodeExe`" `"$Pkg\bin\cli.js`" %*`r`n")
 $env:HOME = $HomeDir; $env:USERPROFILE = $HomeDir
 $env:HOMEDRIVE = (Split-Path -Qualifier $HomeDir); $env:HOMEPATH = $HomeDir.Substring($env:HOMEDRIVE.Length)
-$env:ZN_HOME = Join-Path $Run 'zn'; $env:CODEX_HOME = $CodexHome; $env:MOCK_API_KEY = 'mock-provider-key'
+$env:CODEX_HOME = $CodexHome; $env:MOCK_API_KEY = 'mock-provider-key'
 $env:PATH = (Join-Path $Run 'bin') + ';' + (Split-Path $NodeExe) + ';' + $env:PATH
 $py3 = Ensure-Python3 (Join-Path $Run 'bin')
 Write-Host "python3 available: $py3"
@@ -45,9 +45,11 @@ env_key = "MOCK_API_KEY"
 wire_api = "responses"
 "@
 
-$vault = Start-Node @((Join-Path $H 'vault_daemon.js'), '--pkg', $Pkg, '--secrets', (Join-Path $Run 'secrets.json'), '--out', $Out) (Join-Path $Out 'vault.log') (Join-Path $Out 'vault.err')
-$mock = Start-Node @((Join-Path $H 'mock_llm.js'), '--port', "$Port", '--script', (Join-Path $Run 'scenario.json'), '--out', $Out) (Join-Path $Out 'mock.log') (Join-Path $Out 'mock.err')
+$vault = $null; $mock = $null
 try {
+  $env:ZN_HOME = Open-AccountVault
+  $vault = Start-Node @((Join-Path $H 'vault_daemon.js'), '--pkg', $Pkg, '--secrets', (Join-Path $Run 'secrets.json'), '--out', $Out) (Join-Path $Out 'vault.log') (Join-Path $Out 'vault.err')
+  $mock = Start-Node @((Join-Path $H 'mock_llm.js'), '--port', "$Port", '--script', (Join-Path $Run 'scenario.json'), '--out', $Out) (Join-Path $Out 'mock.log') (Join-Path $Out 'mock.err')
   if (-not (Wait-File (Join-Path $Out 'vault.ready') 15)) {
     if (Test-Path (Join-Path $Out 'vault.error')) { Get-Content (Join-Path $Out 'vault.error') }
     throw 'vault did not start'
@@ -65,5 +67,6 @@ try {
   if (Test-Path (Join-Path $CodexHome 'sessions')) { Copy-Item -Recurse -Force (Join-Path $CodexHome 'sessions') (Join-Path $Out 'transcripts') }
 } finally {
   Stop-Tree $vault; Stop-Tree $mock
+  Close-AccountVault
 }
 'done'
