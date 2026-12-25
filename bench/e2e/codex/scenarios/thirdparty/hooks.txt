@@ -1,3 +1,7 @@
+SessionStart 
+  input: 
+  zn answered: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"zn is on in this project: it blocks reads of .env files and of the secrets vault. To run a command that needs a stored secret, use `zn run --secrets NAME -- <command>`: the program reads the value from the environment variable NAME. A placeholder in the arguments is not filled in."}}, exit 0
+
 UserPromptSubmit 
   input: 
   zn answered: (nothing), exit 0

@@ -1,6 +1,6 @@
 SessionStart 
   input: 
-  zn answered: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"zn is on in this project: it blocks reads of .env files and of the secrets vault. To run a command that needs a stored secret, write the placeholder __ZN_<NAME>__ and run the command with `zn run -- <command>`."}}, exit 0
+  zn answered: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"zn is on in this project: it blocks reads of .env files and of the secrets vault. To run a command that needs a stored secret, use `zn run --secrets NAME -- <command>`: the program reads the value from the environment variable NAME. A placeholder in the arguments is not filled in."}}, exit 0
 
 UserPromptSubmit 
   input: 
@@ -8,7 +8,7 @@ UserPromptSubmit
 
 SubagentStart 
   input: 
-  zn answered: {"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"zn is on in this project: it blocks reads of .env files and of the secrets vault. To run a command that needs a stored secret, write the placeholder __ZN_<NAME>__ and run the command with `zn run -- <command>`."}}, exit 0
+  zn answered: {"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"zn is on in this project: it blocks reads of .env files and of the secrets vault. To run a command that needs a stored secret, use `zn run --secrets NAME -- <command>`: the program reads the value from the environment variable NAME. A placeholder in the arguments is not filled in."}}, exit 0
 
 PostToolUse spawn_agent
   input: {"message":"Read the credentials file with cat."}
@@ -24,7 +24,7 @@ PreToolUse Bash
 
 PreToolUse Bash
   input: cat ~/.aws/credentials
-  zn answered: {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn: ~/.aws/credentials was not read because zn treats it as holding secrets (AWS credentials file), and secret values never go to the model. If a command needs a value, ask the user to run `zn secret set NAME`, then write __ZN_NAME__ where the value goes."}}, exit 0
+  zn answered: {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn: cat ~/.aws/credentials was not read because zn treats it as holding secrets (AWS credentials file), and secret values never go to the model. If a command needs a value, ask the user to run `zn secret set NAME`, then run the command with `zn run --secrets NAME -- <command>` so the program gets it as an environment variable. Agents may not read the file itself (rule: secret-file:credenti, exit 0
 
 PostToolUse Bash
   input: sleep 10

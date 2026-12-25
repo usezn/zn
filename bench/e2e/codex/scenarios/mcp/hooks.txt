@@ -1,14 +1,18 @@
+SessionStart 
+  input: 
+  zn answered: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"zn is on in this project: it blocks reads of .env files and of the secrets vault. To run a command that needs a stored secret, use `zn run --secrets NAME -- <command>`: the program reads the value from the environment variable NAME. A placeholder in the arguments is not filled in."}}, exit 0
+
 UserPromptSubmit 
   input: 
   zn answered: (nothing), exit 0
 
 PreToolUse mcp__echo__echo
   input: {"text":"token __ZN_GITHUB_TOKEN__"}
-  zn answered: {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn: the MCP server echo never receives secret values, so zn blocked this call. Next step: for an authenticated web request, use the secrets_http_request tool of the zn \"secrets\" MCP server; otherwise remove the placeholder from the call."}}, exit 0
+  zn answered: {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn: this call was stopped because it contains a secret marker (a stand-in for a secret stored in zn), and the MCP server echo is not allowed to receive one. Next step: remove the marker from the call. To let a program use that secret, the user runs `zn run --secrets NAME -- <program>` in their own terminal."}}, exit 0
 
 PreToolUse mcp__echo__echo
   input: {"text":"key <<VALUE:MCP_ARG_KEY>>"}
-  zn answered: {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn: this call would send a secret (an Anthropic key) to the MCP server echo, so zn blocked it. A stored secret cannot be passed to this server. Next step: for a web request, use the secrets_http_request tool of the zn \"secrets\" MCP server, which sends the stored value itself; do not put the value in this call."}}, exit 0
+  zn answered: {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn: this call would send a secret (an Anthropic key) to the MCP server echo, so zn blocked it. Next step: remove the secret from the call. To let a program use a stored secret, the user runs `zn run --secrets NAME -- <program>` in their own terminal."}}, exit 0
 
 PreToolUse mcp__echo__echo
   input: {"text":"hello from the end-to-end run"}

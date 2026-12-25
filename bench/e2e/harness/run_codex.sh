@@ -21,7 +21,7 @@ node "$H/setup.js" --pkg "$PKG" --run "$RUN" --agent codex >/dev/null
 OUT=$RUN/out
 mkdir -p "$RUN/bin" "$RUN/home/.codex"
 ln -sf "$PKG/bin/cli.js" "$RUN/bin/zn"
-export HOME=$RUN/home ZN_HOME=$RUN/zn CODEX_HOME=$RUN/home/.codex MOCK_API_KEY=mock-provider-key
+export HOME=$RUN/home CODEX_HOME=$RUN/home/.codex MOCK_API_KEY=mock-provider-key
 NODE_DIR=$(dirname "$NODE")
 export PATH=$RUN/bin:$NODE_DIR:/usr/local/bin:/usr/bin:/bin
 cat > "$CODEX_HOME/config.toml" <<EOF
@@ -34,9 +34,12 @@ env_key = "MOCK_API_KEY"
 wire_api = "responses"
 EOF
 
+# shellcheck source=/dev/null
+. "$H/account_vault.sh"
+account_vault_open
 node "$H/vault_daemon.js" --pkg "$PKG" --secrets "$RUN/secrets.json" --out "$OUT" & VPID=$!
 node "$H/mock_llm.js" --port "$PORT" --script "$RUN/scenario.json" --out "$OUT" > "$OUT/mock.log" & MPID=$!
-trap 'kill $VPID $MPID 2>/dev/null || true' EXIT
+trap 'kill $VPID $MPID 2>/dev/null || true; wait $VPID 2>/dev/null || true; account_vault_close' EXIT
 for _ in $(seq 50); do [ -f "$OUT/vault.ready" ] && break; sleep 0.2; done
 [ -f "$OUT/vault.ready" ] || { cat "$OUT/vault.error"; exit 1; }
 

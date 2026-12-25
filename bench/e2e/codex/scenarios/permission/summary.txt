@@ -1,4 +1,4 @@
 requests to the provider: 3 (2 agent turns)
 
 step 1: exec_command {"cmd":"node -e \"console.log('db:', process.argv[1])\" __ZN_DB_PASSWORD__","sandbox_permissions":"require_escalated","justification":"end-to-end test"}
-  result: exec_command failed: CreateProcess { message: "Rejected(\"zn: this command uses a stored secret. Run it through zn instead, exactly like this: zn run -- node -e \\\"console.log('db:', process.argv[1])\\\" __ZN_DB_PASSWORD__ (zn puts the value only into that process, if the user allowed this command for the secret).\")" }
+  result: exec_command failed: CreateProcess { message: "Rejected(\"zn: a secret marker in the arguments of a command is not filled in, because the value would show in the process list and in command-line logs. A secret marker is a stand-in (like __ZN_NAME__) for a secret stored in zn. Next step: give the program the secret as an environment variable: ask the user to run `zn run --secrets NAME -- <command>` in their own terminal, and have the program read it from there (for example psql reads PGPASSWORD). For web requests, use the secrets_http_request tool of the zn \\\"secrets\\\" MCP server.\")" }

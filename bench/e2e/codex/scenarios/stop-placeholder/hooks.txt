@@ -1,7 +1,15 @@
+SessionStart 
+  input: 
+  zn answered: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"zn is on in this project: it blocks reads of .env files and of the secrets vault. To run a command that needs a stored secret, use `zn run --secrets NAME -- <command>`: the program reads the value from the environment variable NAME. A placeholder in the arguments is not filled in."}}, exit 0
+
 UserPromptSubmit 
   input: 
   zn answered: (nothing), exit 0
 
 Stop 
+  input: last message: Use the token __ZN_GITHUB_TOKEN__ for the call.
+  zn answered: {"decision":"block","reason":"zn: your last answer contains a placeholder zn did not see earlier in this session (__ZN_GITHUB_TOKEN__). Rewrite it without that value or placeholder: do not repeat the value, and refer to a stored secret only by a placeholder that you got from a tool or from the user."}, exit 0
+
+Stop  (stop_hook_active)
   input: last message: Use the token __ZN_GITHUB_TOKEN__ for the call.
   zn answered: (nothing), exit 0

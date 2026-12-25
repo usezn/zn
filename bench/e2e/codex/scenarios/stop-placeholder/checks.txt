@@ -1,4 +1,4 @@
 PASS Codex exited with code 0 (exit task exit=0)
-PASS no hook run failed (0,0)
-INFO Stop fired 1 time(s); zn answered: nothing
-INFO times the placeholder is in the session log: 3
+PASS no hook run failed (0,0,0,0)
+INFO Stop fired 2 time(s); zn answered: {"decision":"block","reason":"zn: your last answer contains a placeholder zn did not see earlier in this session (__ZN_GITHUB_TOKEN__). Rewrite it without that value or placeholder: do not repeat the 
+INFO times the placeholder is in the session log: 7

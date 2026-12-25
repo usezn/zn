@@ -1,10 +1,14 @@
+SessionStart 
+  input: 
+  zn answered: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"zn is on in this project: it blocks reads of .env files and of the secrets vault. To run a command that needs a stored secret, use `zn run --secrets NAME -- <command>`: the program reads the value from the environment variable NAME. A placeholder in the arguments is not filled in."}}, exit 0
+
 UserPromptSubmit 
   input: 
   zn answered: (nothing), exit 0
 
 PermissionRequest Bash
   input: node -e "console.log('db:', process.argv[1])" __ZN_DB_PASSWORD__
-  zn answered: {"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"zn: this command uses a stored secret. Run it through zn instead, exactly like this: zn run -- node -e \"console.log('db:', process.argv[1])\" __ZN_DB_PASSWORD__  (zn puts the value only into that process, if the user allowed this command for the secret)."}}}, exit 0
+  zn answered: {"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"zn: a secret marker in the arguments of a command is not filled in, because the value would show in the process list and in command-line logs. A secret marker is a stand-in (like __ZN_NAME__) for a secret stored in zn. Next step: give the program the secret as an environment variable: ask the user to run `zn run --secrets NAME -- <command>` in their own terminal, and have the program read it from , exit 0
 
 PermissionRequest Bash
   input: node -e "console.log('ran-after-approval')"

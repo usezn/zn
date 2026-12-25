@@ -38,6 +38,8 @@ CODEX=${2:-codex}
 if [ $# -ge 2 ]; then shift 2; else shift $#; fi
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(permission mcp stop-warn stop-block stop-placeholder replace thirdparty session-context)
+# shellcheck source=/dev/null
+. "$H/account_vault.sh"
 EVIDENCE=${EVIDENCE_DIR:-$ROOT/bench/e2e/codex/scenarios}
 NODE=$(command -v node)
 BASEPORT=${BASEPORT:-8800}
@@ -48,10 +50,10 @@ run_one() {
   local RUN=$WORK/$S OUT=$WORK/$S/out
   rm -rf "$RUN"; mkdir -p "$RUN"
   node "$H/setup.js" --pkg "$PKG" --run "$RUN" --agent codex --scenario "$S" >/dev/null || return 1
-  mkdir -p "$RUN/bin" "$RUN/home/.codex" "$RUN/home/.zn"
+  mkdir -p "$RUN/bin" "$RUN/home/.codex"
   ln -sf "$PKG/bin/cli.js" "$RUN/bin/zn"
   (
-    export HOME=$RUN/home ZN_HOME=$RUN/zn CODEX_HOME=$RUN/home/.codex MOCK_API_KEY=mock-provider-key
+    export HOME=$RUN/home CODEX_HOME=$RUN/home/.codex MOCK_API_KEY=mock-provider-key
     NODE_DIR=$(dirname "$NODE")
     export PATH=$RUN/bin:$NODE_DIR:/usr/local/bin:/usr/bin:/bin
     {
@@ -78,14 +80,17 @@ run_one() {
         echo "args = [\"$H/echo_mcp.js\", \"$OUT/echo_mcp.jsonl\"]"
       fi
     } > "$CODEX_HOME/config.toml"
+    # The hooks read the vault and the settings of the account, which HOME does not move.
+    VPID='' MPID=''
+    account_vault_open || exit 1
+    trap 'kill $VPID $MPID 2>/dev/null || true; wait $VPID 2>/dev/null || true; account_vault_close' EXIT
     case $S in
-      stop-block|stop-placeholder) echo '{"hooks": {"stopReview": "block"}}' > "$HOME/.zn/config.json" ;;
-      replace) echo '{"hooks": {"replaceToolOutputOnSecret": true}}' > "$HOME/.zn/config.json" ;;
+      stop-block|stop-placeholder) echo '{"hooks": {"stopReview": "block"}}' > "$ZN_HOME/config.json" ;;
+      replace) echo '{"hooks": {"replaceToolOutputOnSecret": true}}' > "$ZN_HOME/config.json" ;;
     esac
 
     node "$H/vault_daemon.js" --pkg "$PKG" --secrets "$RUN/secrets.json" --out "$OUT" & VPID=$!
     node "$H/mock_llm.js" --port "$PORT" --script "$RUN/scenario.json" --out "$OUT" > "$OUT/mock.log" & MPID=$!
-    trap 'kill $VPID $MPID 2>/dev/null || true' EXIT
     for _ in $(seq 50); do [ -f "$OUT/vault.ready" ] && break; sleep 0.2; done
     [ -f "$OUT/vault.ready" ] || { cat "$OUT/vault.error"; exit 1; }
 
