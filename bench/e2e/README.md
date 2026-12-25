@@ -64,7 +64,7 @@ verified. The runs above use `--dangerously-bypass-approvals-and-sandbox`.
 (`summary.txt`, `leak-check.txt`, `hooks.txt`, `checks.txt`, `exit-codes.txt`).
 Every case checks the exit code and that no fake value was sent to the provider.
 
-| Case | What it runs | Result (Codex CLI 0.163.0) |
+| Case | What it runs | Result (Codex CLI 0.180.0) |
 |---|---|---|
 | `permission` | `PermissionRequest` with approvals on, in the terminal UI through a pseudo-terminal (`codex exec` never asks for approval, so the event does not run there). A command with a placeholder, then an ordinary one that needs approval; the driver never approves. | zn denies the first with its reason; for the second it gives no answer and the approval prompt stays (declined). |
 | `mcp` | Three calls to a small MCP server through `PreToolUse`: a placeholder, a secret value, plain text. | The first two are denied with zn's reason and never reach the server; the third goes through. |
@@ -82,6 +82,10 @@ server received instead of against what was sent. Run them with
 These cases pair with the weekly compatibility check, which compares fresh runs
 with the committed evidence.
 
+None of them needs a network: the provider, the MCP server and the vault run on the
+same computer. The committed evidence is a run with a network; a run on the same
+machine with only the loopback interface up passes the same checks.
+
 ## Files
 
 - `<agent>/summary.txt`: every tool call and the result the model got, as the provider received them (fake values would show as `<<LEAK:NAME>>`).
@@ -94,6 +98,11 @@ with the committed evidence.
 npm install -g --prefix /tmp/agents @anthropic-ai/claude-code @openai/codex opencode-ai
 bash bench/e2e/harness/run_all.sh /tmp/zn-e2e /tmp/agents/bin
 ```
+
+Run it in an account that has no `~/.zn` folder, for example a user made for the test or a
+CI machine. The hooks and `zn run` always use the vault of the account, whatever `HOME` or
+`ZN_HOME` say, so each run makes `~/.zn` with fake values and deletes it at the end. If the
+folder is already there, the run stops and leaves it as it was.
 
 OpenCode downloads its `@ai-sdk/openai-compatible` provider package on first
 use.

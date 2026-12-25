@@ -17,7 +17,7 @@ OUT=$RUN/out
 mkdir -p "$RUN/bin"
 ln -sf "$PKG/bin/cli.js" "$RUN/bin/zn"
 export PATH=$RUN/bin:$PATH
-export HOME=$RUN/home ZN_HOME=$RUN/zn XDG_CONFIG_HOME=$RUN/home/.config XDG_DATA_HOME=$RUN/home/.local/share XDG_STATE_HOME=$RUN/home/.local/state XDG_CACHE_HOME=$RUN/home/.cache
+export HOME=$RUN/home XDG_CONFIG_HOME=$RUN/home/.config XDG_DATA_HOME=$RUN/home/.local/share XDG_STATE_HOME=$RUN/home/.local/state XDG_CACHE_HOME=$RUN/home/.cache
 export MOCK_API_KEY=mock-provider-key OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1
 mkdir -p "$XDG_CONFIG_HOME/opencode"
 cat > "$XDG_CONFIG_HOME/opencode/opencode.json" <<EOF
@@ -38,9 +38,11 @@ cat > "$XDG_CONFIG_HOME/opencode/opencode.json" <<EOF
 }
 EOF
 
+. "$H/account_vault.sh"
+account_vault_open
 node "$H/vault_daemon.js" --pkg "$PKG" --secrets "$RUN/secrets.json" --out "$OUT" & VPID=$!
 node "$H/mock_llm.js" --port "$PORT" --script "$RUN/scenario.json" --out "$OUT" > "$OUT/mock.log" & MPID=$!
-trap 'kill $VPID $MPID 2>/dev/null || true' EXIT
+trap 'kill $VPID $MPID 2>/dev/null || true; wait $VPID 2>/dev/null || true; account_vault_close' EXIT
 for _ in $(seq 50); do [ -f "$OUT/vault.ready" ] && break; sleep 0.2; done
 [ -f "$OUT/vault.ready" ] || { cat "$OUT/vault.error"; exit 1; }
 

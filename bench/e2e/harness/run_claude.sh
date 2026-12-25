@@ -18,14 +18,16 @@ OUT=$RUN/out
 mkdir -p "$RUN/bin"
 ln -sf "$PKG/bin/cli.js" "$RUN/bin/zn"
 export PATH=$RUN/bin:$PATH
-export HOME=$RUN/home ZN_HOME=$RUN/zn CLAUDE_CONFIG_DIR=$RUN/home/.claude
+export HOME=$RUN/home CLAUDE_CONFIG_DIR=$RUN/home/.claude
 export ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT ANTHROPIC_API_KEY=mock-provider-key
 export DISABLE_TELEMETRY=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_ERROR_REPORTING=1
 export APPROVER_LOG=$OUT/permission_prompts.jsonl
 
+. "$H/account_vault.sh"
+account_vault_open
 node "$H/vault_daemon.js" --pkg "$PKG" --secrets "$RUN/secrets.json" --out "$OUT" & VPID=$!
 node "$H/mock_llm.js" --port "$PORT" --script "$RUN/scenario.json" --out "$OUT" > "$OUT/mock.log" & MPID=$!
-trap 'kill $VPID $MPID 2>/dev/null || true' EXIT
+trap 'kill $VPID $MPID 2>/dev/null || true; wait $VPID 2>/dev/null || true; account_vault_close' EXIT
 for _ in $(seq 50); do [ -f "$OUT/vault.ready" ] && break; sleep 0.2; done
 [ -f "$OUT/vault.ready" ] || { cat "$OUT/vault.error"; exit 1; }
 
