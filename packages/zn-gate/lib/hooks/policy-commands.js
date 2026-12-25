@@ -115,7 +115,7 @@ function gluedValues(words) {
     for (let i = 2; i <= letters + 1; i++) { values.add(text.slice(i)); if (cuts.length && cuts[0] > i) values.add(text.slice(i, cuts[0])); }
     const starts = (from, to, last) => {
       const part = text.slice(from, to);
-      if (GLUED_NAME_RE.test(part)) for (const m of part.matchAll(GLUED_START_RE)) if (from + m.index > 1) values.add(text.slice(from + m.index, last));
+      if (GLUED_NAME_RE.test(part)) for (const m of part.matchAll(GLUED_START_RE)) if (from + m.index > 1) values.add(text.slice(from + m.index, last || from + m.index + PATH_LONGEST));
     };
     let from = 0;
     for (const cut of cuts) { starts(Math.max(from, cut - PATH_LONGEST), cut, cut); from = cut + 1; }

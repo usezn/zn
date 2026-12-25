@@ -215,6 +215,8 @@ test('the value glued to an option of a program that can write is judged as when
     'gcc ' + many(120, (i) => '-Wno-warning-' + i) + ' -c x.c', 'gcc x.o ' + many(300, (i) => '-Wl,-rpath,/usr/lib/mod' + i), 'java ' + many(150, (i) => '-Dcom.example.key' + i + '=v') + ' Main',
     'rustc x.rs ' + many(150, (i) => '-Ldependency=target/' + i), 'python3 run.py --seeds=' + many(300, (i) => i).replace(/ /g, ','), 'cut -f' + many(300, (i) => i).replace(/ /g, ',') + ' x',
     'zzz -d' + 'QUJD/GH+'.repeat(6000), 'gcc x.c -Wl' + ',-rpath,/usr/lib/a'.repeat(1500), 'node -e"' + 'a.b/config;'.repeat(1500) + '"'];
+  // The same text with its places all before the first space: the time must not grow with the square of the word.
+  LONG.push('node -e"' + '.a'.repeat(1700) + ' ' + 'x '.repeat(30000) + '"', 'zzz -m"' + './'.repeat(1700) + ' ' + 'word '.repeat(10000) + '"');
   for (const c of LONG) if (refuses(c)) wrong.push('refused: ' + c.slice(0, 80));
   for (const c of ['zzz -xsettle', 'cd in; zzz -xinn', 'tar -xzf a.tgz', 'rm -rf in', 'ls -la', 'npm install -Dw in x', 'gcc -Iinclude -I../other -O2 -Wall -DNAME=x x.c', 'find . -name settings.json -maxdepth 2', 'python3 -mhttp.server', 'git -Cin status', 'make -j8 -Cin']) if (refuses(c)) wrong.push('refused: ' + c);
   assert.deepEqual(wrong, []);
