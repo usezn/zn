@@ -90,15 +90,18 @@ function cdCredentialOperand(w, text, afterCdKeys) {
 /* sort -oFILE, sort -uoFILE, gcc -Wl,-Map,FILE,-x: what can be a file name joined to an option of a program that can write, as words of their own:
    the text after each of the first eight letters, and from every place where the path of a settings file can begin, to the end of the word and to the
    next comma, and never past a space (a commit message in -m"..." is no path). They are judged only as the settings of zn or of an agent: most of
-   them are no file at all. Not seen: a link to those settings with a name of its own, after a comma or after more than eight letters. */
-const GLUED_START_RE = /[/\\~${]|\.(?=[^0-9])|settings|hooks|config|mcp_config|opencode|gemini-cli|github-copilot|plugins?/gi;
+   them are no file at all. Not seen: a link to those settings with a name of its own, after a comma or after more than eight letters, and a
+   path with a space after more than eight letters. */
+const GLUED_START_RE = /[/\\~${]|\.(?=[^0-9])|settings|hooks|config|mcp_config|opencode|gemini-cli|github-copilot|copilot|antigravity|policy\.d|plugins?/gi;
 // A piece without any of these cannot name those files: no name of theirs, and nothing that the shell turns into one.
-const GLUED_NAME_RE = /[\\~${}*?[]|\.[^0-9./]|settings|hooks|config|opencode|gemini-cli|github-copilot|plugin/i;
+const GLUED_NAME_RE = /[\\~${}*?[]|\.[^0-9./]|settings|hooks|config|opencode|gemini-cli|copilot|antigravity|policy\.d|plugin/i;
+const GIT_MESSAGE_SUBS = new Set(['commit', 'tag', 'merge', 'stash', 'notes']);
 const PATH_LONGEST = 4096; // no system opens a longer path, so the time does not grow with the square of the word
 function gluedValues(words) {
   const out = [];
   for (const w of words) {
     if (!w.head || w.redirectTarget || w.input || READ_ONLY_CMDS.has(w.head) || !/^--?[A-Za-z0-9]/.test(w.text)) continue;
+    if (w.git && GIT_MESSAGE_SUBS.has(w.sub) && /^-[A-Za-z]*m/.test(w.text)) continue; // git commit -m"..."
     const text = w.text;
     const values = new Set();
     // The commas outside braces, and the end of what can be a path.

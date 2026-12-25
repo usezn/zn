@@ -108,7 +108,8 @@ and a link that leads to a folder that is not there until the command makes it; 
 patterns `.?` and `.*` where the shell lets them match `..` (sh, and bash before 5.2);
 a `cd` that a loop or a function repeats, and a folder taken from the folder stack
 (`dirs`); a link to these settings that is joined to an option after a comma or after
-more than eight letters; and what a script writes.
+more than eight letters, and a path with a space joined after more than eight letters;
+and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,

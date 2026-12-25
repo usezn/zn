@@ -48,7 +48,7 @@
     "lib/hooks/policy.js": "cc767c071c6b2f62d79cc509b62abef592d701ba621b33a5eb9de0d0193dc14d",
     "lib/hooks/policy-paths.js": "a7650ad8ed45c3f3fc1a4ab915350df3ddd022fa9979c73674dc143fb970cdcf",
     "lib/hooks/policy-shell.js": "87fbf44e790cd2404ac584c8bad2746db2fea80e1079706ef72f0bbc94e5c2dd",
-    "lib/hooks/policy-commands.js": "588573dd11230a690b017626ccda8fed26bca1a19d6c5a0fafd57a33a60e907f",
+    "lib/hooks/policy-commands.js": "06fec212423e7b5c871feff80fc826e83a7b63c67dbb18436155bf347d325a1b",
     "lib/hooks/find-reach.js": "506f71a9f2d32b70ccb1a63fab5ceea6abcd6c415fcc1cbd49197746fc86e3aa",
     "lib/hooks/level-readings.js": "2e8c7afe53becd09913d1149747d9fd9ffa31086522b70cec6dbff235f054328",
     "lib/win-path.js": "375fb24b39f0be7a84e11caab684e8c5b097fe26673d1f091c8a4c18d1a07d74",
