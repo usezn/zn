@@ -17,12 +17,12 @@ const PKG = path.join(__dirname, '..');
 const WIN = process.platform === 'win32';
 const FAR = WIN ? '\\\\files.example\\share\\' : '/net/files.example/share/';
 
-/* The names a file asks require() or import() for, and the calls whose name is worked out. Comment lines are left out. */
+/* The names a file asks require() or import() for, and the calls whose name is worked out (process.getBuiltinModule() included). Comment lines are left out. */
 function asked(text) {
   const code = text.replace(/^\s*(?:\/\/|\/?\*).*$/gm, '');
   const names = [];
   const computed = [];
-  for (const m of code.matchAll(/\b(?:require|import)\s*\(\s*(?:(['"])([^'"]+)\1\s*\)|([^)'"][^)]*|'[^']*'\s*\+[^)]*)\))/g)) {
+  for (const m of code.matchAll(/\b(?:require|import|getBuiltinModule)\s*\(\s*(?:(['"])([^'"]+)\1\s*\)|([^)'"][^)]*|'[^']*'\s*\+[^)]*)\))/g)) {
     if (m[2]) names.push(m[2]); else computed.push(m[3].trim());
   }
   return { names, computed };
@@ -58,7 +58,7 @@ test('no file that a hook can load asks for child_process itself', () => {
 });
 
 test('the test above sees each way of asking', () => {
-  for (const line of ["const { spawnSync } = require('child_process');", 'x = require("node:child_process").spawn;', "  r = require( 'child_process' ).spawnSync(a);", "await import('child_process')"]) {
+  for (const line of ["const { spawnSync } = require('child_process');", 'x = require("node:child_process").spawn;', "  r = require( 'child_process' ).spawnSync(a);", "await import('child_process')", "process.getBuiltinModule('child_process').spawnSync(a);"]) {
     assert.ok(asked(line).names.some((n) => STARTS.test(n)), line);
   }
   assert.deepEqual(asked("// require('child_process')\n * require('child_process')\n"), { names: [], computed: [] });
@@ -118,6 +118,24 @@ test('a search of the PATH asks once for each name, and loading the hook makes n
   const code = "const exe = require('./lib/exe'); let n = 0; exe.resolveExecutable = () => { n++; return null; }; const e = require('./lib/scrub/engine'); require('./lib/hooks/runner'); " +
     "const before = n; process.stdout.write(JSON.stringify([before, /unlock/.test(e.LOCKED_WARNING), n]));";
   assert.deepEqual(JSON.parse(programs.execFileSync(process.execPath, ['-e', code], { cwd: PKG, encoding: 'utf8' })), [0, true, 1]);
+});
+
+test('a real folder that becomes a link is not looked at again until the hook ends', { skip: WIN && 'the folder is swapped for a link to a path of another system' }, (t) => {
+  const dir = fs.realpathSync.native(tempDir(t, 'zn-asks-'));
+  const real = path.join(dir, 'real');
+  const link = fs.symlinkSync; // another program swaps the folder
+  const rename = fs.renameSync;
+  fs.mkdirSync(real);
+  fs.writeFileSync(path.join(real, 'f'), 'x');
+  const { leadsFar } = require('../lib/broker/files');
+  const undo = installFarGuard();
+  try {
+    assert.equal(fs.existsSync(path.join(real, 'f')), true);
+    rename.call(fs, real, path.join(dir, 'old'));
+    link.call(fs, FAR + 'docs', real);
+    assert.equal(leadsFar(path.join(real, 'f')), null);
+  } finally { undo(); }
+  assert.equal(leadsFar(path.join(real, 'f')), FAR + 'docs/f');
 });
 
 test('a link made or moved while the hook runs is seen', (t) => {

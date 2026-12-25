@@ -191,6 +191,16 @@ test('the guard refuses every file call and program on another computer, and not
   } finally { files.nearTo([]); undo(); spy.stop(); }
 });
 
+test('the guard says no about a file on a computer that would answer', () => {
+  const real = fs.existsSync;
+  let asked = 0;
+  fs.existsSync = (p) => { if (String(p).startsWith(FAR)) { asked++; return true; } return real(p); };
+  const undo = installFarGuard();
+  try { assert.equal(fs.existsSync(FAR + 'x'), false); } finally { undo(); }
+  try { assert.equal(fs.existsSync(FAR + 'x'), true); } finally { fs.existsSync = real; }
+  assert.equal(asked, 1);
+});
+
 test('the guard knows every function of fs that zn calls with a path', () => {
   const known = new Set([...ONE_PATH, ...TWO_PATHS]);
   // Those that take an open file, or no path.

@@ -143,7 +143,64 @@ function farPath(p, mine = []) {
 
 const NOT_THERE = Symbol('not there');
 
-/** Where the link `p` leads when that is a far path, NOT_THERE when there is no such name, or null. The folder `p` is in has been followed already. */
+/*
+ * A ".." after a name. Windows takes it off the text of a path. Every other system goes to the folder that name really is, and up from there:
+ * with s a link to /other/deep, s/../x is /other/x, and the text says x. The same holds for the text of a link. path.resolve and Node's own
+ * fs.realpathSync go by the text on every system, so where the two differ both places are judged: a tool can work the path out by the text
+ * before it opens it.
+ */
+const BY_TEXT = process.platform === 'win32';
+const DOTS_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+function upAfterName(text) {
+  if (BY_TEXT || !text.includes('..')) return false;
+  let named = false;
+  for (const seg of text.split('/')) {
+    if (seg === '..') { if (named) return true; } else if (seg !== '' && seg !== '.') named = true;
+  }
+  return false;
+}
+let upLinks = false; // whether this process has read a link with such a text: then the system is asked too where a path leads (targetsOf)
+
+/** fs.realpathSync as the system does it. Only for a path that does not lead far. On Windows, Node's own version: the native one also changes short names. */
+function realPath(p) {
+  return BY_TEXT ? fs.realpathSync(p) : fs.realpathSync.native(p);
+}
+
+/** follow, for a text with a ".." after a name: each name is followed, and ".." goes up from the real place of what is before it. */
+function followUp(text, base, steps) {
+  const parts = text.split('/');
+  let cur = path.isAbsolute(text) ? '/' : base;
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '' || parts[i] === '.') continue;
+    if (parts[i] === '..') {
+      try { cur = path.dirname(realPath(cur)); } catch (_) { return null; } // it cannot be entered: the system says so when it is used
+      continue;
+    }
+    cur = path.join(cur, parts[i]);
+    // Only the new name: the folder it is in was followed just before, and following it again would use up the links a path may have.
+    let far = lookups ? lookups.far.get(cur) : undefined;
+    if (far === undefined) {
+      far = kept && kept.has(cur) ? null : linkedFar(cur, steps);
+      if (lookups) lookups.far.set(cur, far);
+    }
+    if (far === NOT_THERE) return far;
+    if (far !== null) return path.join(far, ...parts.slice(i + 1));
+  }
+  return null;
+}
+
+/** follow, for a path as it was typed. With a ".." in it, NOT_THERE is left for the system to say. */
+function followTyped(p, steps) {
+  const text = String(p);
+  let far = follow(text, steps);
+  if (upAfterName(text) && (far === null || far === NOT_THERE)) far = followUp(text, process.cwd(), steps);
+  return far === NOT_THERE && DOTS_RE.test(text) ? null : far;
+}
+
+/**
+ * Where the link `p` leads when that is a far path, NOT_THERE when there is no such name, or null. The folder `p` is in has been followed already.
+ * A link that seems to lead nowhere is null too: only the system says that something is not there behind a link.
+ */
 function linkedFar(p, steps) {
   if (farPath(p)) return p;
   let to;
@@ -159,8 +216,13 @@ function linkedFar(p, steps) {
   if (farPath(to)) return to;
   if (steps.left-- <= 0) return p; // too many links to follow: not looked up
   let dir = path.dirname(p);
-  if (!path.isAbsolute(to)) try { dir = fs.realpathSync(dir); } catch (_) { /* taken as written */ }
-  return follow(path.resolve(dir, to), steps);
+  if (!path.isAbsolute(to)) try { dir = realPath(dir); } catch (_) { /* taken as written */ }
+  let far = follow(path.resolve(dir, to), steps);
+  if (upAfterName(to)) {
+    upLinks = true;
+    if (far === null || far === NOT_THERE) far = followUp(to, dir, steps);
+  }
+  return far === NOT_THERE ? null : far;
 }
 
 /**
@@ -168,13 +230,16 @@ function linkedFar(p, steps) {
  * read by itself before anything behind it is.
  */
 function leadsFar(p) {
-  const far = follow(p, { left: 40 });
+  const far = followTyped(p, { left: 40 });
   return far === NOT_THERE ? null : far;
 }
 
-/** leadsFar in one word: 'far', 'missing' when the disk has just said that there is no such name, or null. */
+/**
+ * leadsFar in one word: 'far', 'missing' when the disk has just said that there is no such name, or null. A path that goes over a link or
+ * has a ".." in it is never 'missing': the system then says it itself.
+ */
 function lookAt(p) {
-  const far = follow(p, { left: 40 });
+  const far = followTyped(p, { left: 40 });
   if (far === NOT_THERE) return lookups ? null : 'missing'; // during a check it can be an earlier answer
   return far === null ? null : 'far';
 }
@@ -267,7 +332,7 @@ function noteLed(dir, real) {
 
 /** fs.existsSync, asked once per path during a check. False for a path that is not looked up (leadsFar). */
 function exists(p) {
-  const far = follow(p, { left: 40 });
+  const far = followTyped(p, { left: 40 });
   if (far !== null && (far !== NOT_THERE || lookups)) return false;
   if (!lookups) return fs.existsSync(p);
   let found = lookups.exists.get(p);
@@ -282,16 +347,18 @@ function exists(p) {
 /** `realpath(p)`, or null when it fails or p is not looked up (leadsFar), asked once per path and resolver during a check. */
 function realOf(p, realpath) {
   const ofDisk = realpath === fs.realpathSync || realpath === fs.realpathSync.native; // not one passed in by a test
+  // Node's own version, once a link with a ".." after a name was read: its answer can be about another file, so nothing is concluded from it.
+  const byText = () => upLinks && realpath === fs.realpathSync;
   const ask = () => {
-    const far = ofDisk ? follow(p, { left: 40 }) : null;
+    const far = ofDisk ? followTyped(p, { left: 40 }) : null;
     if (far !== null && (far !== NOT_THERE || lookups)) return null;
     if (lookups && ofDisk && knownMissing(p)) return null;
     try {
       const real = realpath(p);
-      if (lookups && ofDisk) noteLed(p, real);
+      if (lookups && ofDisk && !byText()) noteLed(p, real);
       return real;
     } catch (e) {
-      if (lookups && ofDisk && e && e.code === 'ENOENT') noteMissing(p);
+      if (lookups && ofDisk && !byText() && e && e.code === 'ENOENT') noteMissing(p);
       return null;
     }
   };
@@ -329,8 +396,14 @@ function resolveTarget(file, realpath) {
   return real === null ? abs : path.join(real, ...parts.slice(i));
 }
 
+/** When a link on the way has a ".." after a name, the system says where the path leads: Node's own version goes by the text. */
 function realTargetOf(file) {
-  return resolveTarget(file, fs.realpathSync);
+  const before = upLinks;
+  upLinks = false;
+  const byText = resolveTarget(file, fs.realpathSync);
+  const onTheWay = upLinks;
+  upLinks = before || onTheWay;
+  return onTheWay || (lookups && upLinks) ? resolveTarget(file, fs.realpathSync.native) : byText;
 }
 
 /**
@@ -346,11 +419,18 @@ function nativeTargetOf(file, { platform = process.platform, realpath = fs.realp
 /**
  * Every candidate target of a path for the protected-path rules: the realTargetOf result, plus nativeTargetOf on Windows only.
  * Off Windows nativeTargetOf is that same result, so it is not resolved again (one realpath per candidate, as before on Linux
- * and macOS paying for a second identical walk). Windows gets exactly the two targets it always had.
+ * and macOS paying for a second identical walk). Windows gets exactly the two targets it always had. Elsewhere the second one is asked for
+ * once a link with a ".." after a name was read: then the place by the text and the place of the system can differ, and both are judged.
  */
 function targetsOf(file, opts = {}) {
-  const real = realTargetOf(file);
-  return (opts.platform || process.platform) === 'win32' ? [real, nativeTargetOf(file, opts)] : [real];
+  const real = resolveTarget(file, fs.realpathSync);
+  if ((opts.platform || process.platform) === 'win32') return [real, nativeTargetOf(file, opts)];
+  return upLinks ? [real, resolveTarget(file, fs.realpathSync.native)] : [real];
+}
+
+/** Where the text of the links of `p` leads (Node's own realpath), when a link with a ".." after a name was read; null otherwise. */
+function textTargetOf(p) {
+  return upLinks ? realOf(p, fs.realpathSync) : null;
 }
 
 /**
@@ -370,4 +450,4 @@ function writeFileAtomic(file, data, mode = 0o600) {
   }
 }
 
-module.exports = { farPath, leadsFar, lookAt, farPlace, otherDrive, nearTo, keepFar, exists, realOf, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };
+module.exports = { farPath, leadsFar, lookAt, realPath, textTargetOf, farPlace, otherDrive, nearTo, keepFar, exists, realOf, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };

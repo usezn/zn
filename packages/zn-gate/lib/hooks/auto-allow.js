@@ -193,8 +193,9 @@ function operandsOf(program, args) {
 
 /** realpath of an existing path, or null when it does not exist (a command on a missing file only fails) or is on another computer. */
 function realOrNull(p) {
-  if (require('../broker/files').leadsFar(p) !== null) return null;
-  try { return fs.realpathSync(p); } catch (_) { return null; }
+  const { leadsFar, realPath } = require('../broker/files');
+  if (leadsFar(p) !== null) return null;
+  try { return realPath(p); } catch (_) { return null; }
 }
 
 /** True when some part of the path (inside cwd) is a symbolic link whose target does not exist: it could be created later. */

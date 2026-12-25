@@ -17,7 +17,7 @@ module.exports = (function policyCommands(deps) {
     fs, os, path, exists, leadsFar, farPlace, realOf, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
     expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf,
     expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings,
-    bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
+    bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, linkedAfterCd, forBash, placesOf, openedPlace, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
     classifyWordOnce, namesDotenv, readDenial, overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial,
     dotenvxGetDenial, dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch,
     scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE, gluedRedirect,
@@ -337,7 +337,7 @@ function farPlaceDenial(place, from, opts) {
   for (const cwd of from) {
     const deny = bothReadings(place, { ...opts, cwd }, (view) => {
       const r = resolvedOrDeny(place, view);
-      const far = r.deny ? null : leadsFar(r.abs);
+      const far = r.deny ? null : r.places.map(leadsFar).find((f) => f !== null) || null;
       if (far === null) return r.deny;
       return 'zn: this command puts a link on ' + farPlace(far) + '. zn does not look there before a call is approved, so it could not tell where the link leads when it is used.' +
         ' Make the link inside the project, or ask the user to run the command in their own terminal.';
@@ -351,8 +351,11 @@ function farPlaceDenial(place, from, opts) {
 function isLink(word, from, opts) {
   for (const cwd of from) {
     const r = resolvedOrDeny(word, { ...opts, cwd });
-    if (r.deny || leadsFar(path.dirname(r.abs)) !== null) continue;
-    try { if (fs.lstatSync(r.abs).isSymbolicLink()) return true; } catch (_) { /* no such name there */ }
+    if (r.deny) continue;
+    for (const abs of r.places) {
+      if (leadsFar(path.dirname(abs)) !== null) continue;
+      try { if (fs.lstatSync(abs).isSymbolicLink()) return true; } catch (_) { /* no such name there */ }
+    }
   }
   return false;
 }
@@ -366,7 +369,7 @@ function isLink(word, from, opts) {
 let curlFilesApi = null;
 function curlFilesOf() {
   if (!curlFilesApi) {
-    curlFilesApi = require('./curl-files')({ ASSIGNMENT_RE, CD_CMDS, DIR_STACK_RE, GIT_WRAPPERS, REDIRECT_OP_WORD_RE, bareHead, expandHome, programName, skipWrapper, slash });
+    curlFilesApi = require('./curl-files')({ ASSIGNMENT_RE, CD_CMDS, DIR_STACK_RE, GIT_WRAPPERS, REDIRECT_OP_WORD_RE, bareHead, expandHome, placesOf, openedPlace, programName, skipWrapper, slash });
   }
   return curlFilesApi;
 }
@@ -1028,7 +1031,7 @@ function keychainQuery(cmd, env) {
  * an agent memory or instruction file leaves the notice from instructionWriteNotice in `opts.instructionNotice.hit`.
  */
 function bashDenial(cmd, opts = {}) {
-  return withLookups(() => bashDenialNow(cmd, opts));
+  return withLookups(() => forBash(opts.powershell !== true, () => bashDenialNow(cmd, opts)));
 }
 
 function bashDenialNow(cmd, opts) {
@@ -1111,9 +1114,8 @@ function findDeleteDenial(words, opts) {
     if (!named) continue;
     for (const r of rest) {
       if (r.startsWith('-') || r === '(' || r === '!') break;
-      const root = keyOf(slash(path.resolve(cwd, expandEnv(expandHome(r, home), env).text)));
-      const rootPrefix = root.endsWith('/') ? root : root + '/';
-      if (/[$`]/.test(r) || homes.some((h) => h === root || h.startsWith(rootPrefix))) {
+      const roots = placesOf(expandEnv(expandHome(r, home), env).text, cwd).map((p) => keyOf(slash(p)));
+      if (/[$`]/.test(r) || roots.some((root) => homes.some((h) => h === root || h.startsWith(root.endsWith('/') ? root : root + '/')))) {
         return 'zn: this find deletes files under ' + r + ', which holds zn\'s vault (~/.zn) or an agent\'s plugins, and the ' +
           'names it matches include them, so it was blocked: an agent may not change how zn and its hooks run. Ask the user to make this change.';
       }
@@ -1597,6 +1599,9 @@ function foldedSpaces(cmd) {
 function bashDenialSpaces(cmd, opts = {}) {
   const deny = bashDenialText(cmd, opts);
   if (deny) return deny;
+  // $(pwd)/name is read as $PWD/name too.
+  const here = String(cmd).replace(/(?:\$\(pwd\)|`pwd`)(?=[\\/])/g, () => '$PWD');
+  if (here !== String(cmd)) return bashDenialSpaces(here, opts);
   const folded = foldedSpaces(cmd);
   return folded === null ? null : bashDenialText(folded, opts);
 }
@@ -1906,7 +1911,7 @@ function bashDenialText(cmd, opts = {}) {
     if (!m) continue;
     const rest = String(x.text).slice(m[0].length).replace(/^[\\/]+/, '');
     const dirs = new Set([path.resolve(opts.cwd || process.cwd()), ...((opts.cdBases && opts.cdBases.dirs) || []).map((d) => path.resolve(d))]);
-    for (const d of dirs) words.push({ text: path.join(d, rest), head: x.head, redirectTarget: x.redirectTarget, seq: x.seq });
+    for (const d of dirs) words.push({ text: joinTyped(d, rest), head: x.head, redirectTarget: x.redirectTarget, seq: x.seq });
   }
   const mentionsAgents = /\.agents/i.test(text);
   const makesLink = words.some((x) => x.link === true);
@@ -1944,7 +1949,8 @@ function bashDenialText(cmd, opts = {}) {
   // Bash and WSL and another for PowerShell and cmd (pathReadings): it comes back at the end of the list for its literal
   // reading, and either reading can refuse the command.
   const queue = withGluedDotenvReadings(withEqualsReadings(listed), opts).map((w) => ({ w, view: opts }));
-  for (const { w, view } of queue) {
+  const linkedSeen = new Set();
+  for (const { w, view, typed } of queue) {
     // --flag=value carries a path too (--kubeconfig=~/.kube/config).
     let text = w.text;
     if (w.atFile) {
@@ -1977,7 +1983,15 @@ function bashDenialText(cmd, opts = {}) {
     const writing = !READ_ONLY_CMDS.has(w.head);
     // After a cd that leads, through a link, into .agents, a writing command works inside the hook folder.
     if (writing && opts.cdBases.agentsDir && !CD_CMDS.has(bareHead(w.head).toLowerCase())) return AGENTS_PROTECTED;
-    if (view === opts) for (const o of pathReadings(text, opts)) if (o !== opts) queue.push({ w, view: o });
+    if (typed) text = typed;
+    else if (view === opts) {
+      for (const o of pathReadings(text, opts)) if (o !== opts) queue.push({ w, view: o });
+      if (text !== w.head && !linkedSeen.has(text) && afterCdKeys.has(w.seq + ':' + w.text)) {
+        linkedSeen.add(text);
+        for (const p of linkedAfterCd(text, opts)) queue.push({ w, view: opts, typed: p });
+        if (overBudget(opts.budget, 0)) return TOO_SLOW_MESSAGE;
+      }
+    }
     const seenAs = (view.literal ? 'literal' : 'mapped') + '\0' + text;
     if (!classified.has(seenAs)) {
       if (globDeny && ++afterGlob > GLOB_NAME_LOOKAHEAD) return globDeny;
@@ -2076,7 +2090,7 @@ function bashDenialText(cmd, opts = {}) {
       if (opts.dotenvxGetWords && opts.dotenvxGetWords.has(w)) return dotenvxGetDenial(text);
       return unprovenEnvWriteDenial(text);
     }
-    if (w.redirectTarget) continue; // appending to .env is a write, not a read
+    if (w.redirectTarget && !(typed && c.kind === 'credential')) continue; // appending to .env is a write, not a read
     // The gpg programs use their own home folder (gpg --homedir ~/.gnupg --list-keys); any other program naming it reads it.
     if (c.reason === GNUPG_DIR_REASON && GPG_FOLDER_PROGRAMS.has(programName(w.head)) && gpgReadOnlyCall(listed, w)) continue;
     let deny;
@@ -3202,7 +3216,8 @@ function cdBasesOf(readings, opts, own = false) {
     // The places before the last cd: cd - and popd lead back there (every place visited stays in `all`).
     let before = null;
     const elsewhere = ofEnvOrGit(words, own);
-    for (let k = 0; k < words.length && !unknown; k++) {
+    const lost = () => { unknown = true; bases = []; before = null; }; // a later cd with a full path is followed again
+    for (let k = 0; k < words.length; k++) {
       // Found by its text, not by the command's head, so { cd x; ... } and if cd x; then ... count too.
       // env -C DIR, env --chdir=DIR and git -C DIR run the rest of the command in DIR, like a cd.
       let chdir = null;
@@ -3210,7 +3225,7 @@ function cdBasesOf(readings, opts, own = false) {
       // popd returns to the place before the last cd or pushd of this command; without one it leads where zn cannot see.
       if (word === 'popd' || word === 'pop-location') {
         moved = true;
-        if (!before) { unknown = true; continue; }
+        if (!before) { lost(); continue; }
         const back = before;
         before = bases;
         bases = [...new Set([...bases, ...back])];
@@ -3245,29 +3260,30 @@ function cdBasesOf(readings, opts, own = false) {
       const expandedTarget = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
       // The $ of a local share name (c$ of \\localhost\c$, wsl$ of \\wsl$) is part of the name (withoutShareDollar): such a cd is
       // followed, so the place it leads to is judged. Any other $ is a folder zn cannot follow.
-      if (expandedTarget === '-' || /[$`*?[{]/.test(withoutShareDollar(expandedTarget, env))) { unknown = true; continue; }
+      if (expandedTarget === '-' || /[$`*?[{]/.test(withoutShareDollar(expandedTarget, env))) { lost(); continue; }
       // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
       const spelledTarget = winSpelled(expandedTarget);
-      if (spelledTarget.unresolved) { unknown = true; continue; }
+      if (spelledTarget.unresolved) { lost(); continue; }
       // PowerShell and cmd enter `cd /c/x` literally (C:\c\x), Git Bash, Cygwin and WSL as C:\x: both places are bases.
       const targets = [spelledTarget.text];
       if (process.platform === 'win32' && spelledTarget.text !== expandedTarget) targets.push(expandedTarget);
+      if (bases.length > CD_BASES_MAX / 2 && targets.every((x) => path.isAbsolute(x))) lost();
       const next = new Set(bases);
-      for (const target of targets) for (const b of bases) {
+      for (const target of targets) for (const b of bases.length || !path.isAbsolute(target) ? bases : [cwd]) {
         const lex = path.resolve(b, target);
         next.add(lex);
         // cd ag, cd -P ag/..: with ag a link into .agents, the real place is the hook folder.
         const pd = physicalDotDot(target, b);
         const real = new Set();
         if (pd) real.add(pd);
-        for (const x of pd ? [lex, pd] : [lex]) { const there = realOf(x, fs.realpathSync); if (there !== null) real.add(there); }
+        for (const x of pd ? [lex, pd] : [lex]) { const there = realOf(x, process.platform === 'win32' ? fs.realpathSync : fs.realpathSync.native); if (there !== null) real.add(there); }
         for (const x of real) {
           if (x === lex) continue;
           next.add(x);
           if (AGENTS_SEG_RE.test(slash(x)) && !AGENTS_SEG_RE.test(slash(lex))) agentsDir = true;
         }
       }
-      if (next.size > CD_BASES_MAX) { unknown = true; continue; }
+      if (next.size > CD_BASES_MAX) { lost(); continue; }
       before = bases;
       bases = [...next];
       for (const d of bases) all.add(d);
@@ -3293,7 +3309,7 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
   const expanded = expandEnv(expandHome(text, home), env).text;
   const placed = resolvedOrDeny(text, opts);
   if (placed.deny) return placed.deny;
-  const missing = !exists(placed.abs);
+  const missing = !placed.places.some(exists);
   // $DIR/.env with a variable zn does not know, or a path whose start is the output of another command
   // (`cat $(echo app)/.env` leaves the word /.env right after the closing bracket).
   const cmdText = opts.cmdText || '';

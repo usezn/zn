@@ -16,7 +16,7 @@ module.exports = (function policyShell(deps) {
     DOTENV_SCAN_BYTES, GPG_PROGRAMS, GPG_SECRET_EXPORT_RE, GPG_SECRET_EXPORT_MESSAGE, GPG_AGENT_WORD_RE,
     GPG_AGENT_HIDDEN_INPUT_RE, GPG_AGENT_RUN_OPTION_RE, GPG_AGENT_SAFE_CONTROL, GPG_AGENT_HIDDEN_INPUT_MESSAGE, keyOf,
     expandEnv, contextOf, homeRelClass, CD_READ_KINDS, ZN_STATE_NAME_RE, CRED_HOME_DIRS, winSpelled, bothReadings,
-    UNRESOLVED_MESSAGE, resolvedOrDeny, classifyPath, GLOB_RE, expandBraces, GLOB_WORK_MAX, globOnDisk, classifyWord,
+    UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, placesOf, classifyPath, GLOB_RE, expandBraces, GLOB_WORK_MAX, globOnDisk, classifyWord,
     overBudget, NOT_A_FILE, readHead, credentialDenial, agentConfigDenial, instructionWriteNotice,
     INSTRUCTION_WRITERS, INSTRUCTION_DEST_LAST, commandWordAt, programWriteTargets, SHELL_PATCH_WRITES_RE,
     HOME_TOKEN_NAME_RE, globClass,
@@ -55,7 +55,7 @@ function credentialAfterCd(text, opts) {
   const classifyAt = (p) => (glob ? classifyWord(p, opts) : classifyPath(p, opts));
   // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
   for (const b of places) {
-    const p = path.join(b, text);
+    const p = joinTyped(b, text);
     const c = classifyAt(p);
     if (!c || !CD_READ_KINDS.has(c.kind)) continue;
     // A key file is judged by what it holds in the folder the cd leads to (not in the folder the command starts in): a private key
@@ -80,7 +80,7 @@ function credentialAfterCd(text, opts) {
     const znHome = contextOf(opts).znHome;
     if (znHome) znDirs.push(znHome);
     for (const d of znDirs) {
-      const c = classifyPath(path.join(d, text), opts);
+      const c = classifyPath(joinTyped(d, text), opts);
       if (c && c.kind === 'zn_state') return { cls: c, viaUnknown: true };
     }
   }
@@ -90,7 +90,7 @@ function credentialAfterCd(text, opts) {
   for (const f of creds.files) guesses.push(path.dirname(f));
   for (const d of creds.dirs) guesses.push(d);
   for (const b of guesses) {
-    const c = classifyAt(path.join(b, text));
+    const c = classifyAt(joinTyped(b, text));
     if (c && c.kind === 'credential') return { cls: c, viaUnknown: true };
   }
   return null;
@@ -110,26 +110,34 @@ function readDenialOnce(p, opts) {
   if (c.kind === 'dotenv') {
     const r = resolvedOrDeny(p, opts);
     if (r.deny) return r.deny;
-    const abs = r.abs;
-    const head = readHead(abs, DOTENV_SCAN_BYTES);
-    if (head === null) return null; // missing file: nothing to protect
-    // Not a regular file (a FIFO), or too big to check whole: refused rather than read.
-    let text = head === NOT_A_FILE ? null : Buffer.from(head, 'latin1').toString('utf8');
-    if (text !== null && Buffer.byteLength(head, 'latin1') >= DOTENV_SCAN_BYTES) text = null;
-    if (head === NOT_A_FILE && leadsFar(abs) !== null) return farFileDenial(abs) + ' (rule: secret-file:dotenv)';
-    const plain = text === null ? [] : dotenv.plainSecretNames(text);
-    if (text !== null && plain.length === 0) return null;
-    const left = plain.length
-      ? ' Still holding a value: ' + plain.slice(0, 10).join(', ') + (plain.length > 10 ? ' and ' + (plain.length - 10) + ' more' : '') + '.'
-      : '';
-    return 'zn: ' + path.basename(abs) + ' holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv).' + left + ' Ask the user to run `' +
-      znCommand('env shadow ' + path.basename(abs)) + '` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use.' +
-      (plain.length ? ' A value that is too short for that stays in the file: store it with `' + znCommand('secret set <NAME>') + '` and write __ZN_<NAME>__ in its place.' : '');
+    for (const abs of r.places) {
+      const deny = dotenvContentDenial(abs, opts);
+      if (deny) return deny;
+    }
+    return null;
   }
   if (c.kind === 'zn_state') return vaultMessage(opts);
   if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (c.kind === 'keyfile') return keyFileDenial(p, c, opts);
   return credentialDenial(p, c);
+}
+
+/** The refusal for a .env file that holds a value (or cannot be checked whole), judged by what is in it. */
+function dotenvContentDenial(abs, opts) {
+  const head = readHead(abs, DOTENV_SCAN_BYTES);
+  if (head === null) return null; // missing file: nothing to protect
+  // Not a regular file (a FIFO), or too big to check whole: refused rather than read.
+  let text = head === NOT_A_FILE ? null : Buffer.from(head, 'latin1').toString('utf8');
+  if (text !== null && Buffer.byteLength(head, 'latin1') >= DOTENV_SCAN_BYTES) text = null;
+  if (head === NOT_A_FILE && leadsFar(abs) !== null) return farFileDenial(abs) + ' (rule: secret-file:dotenv)';
+  const plain = text === null ? [] : dotenv.plainSecretNames(text);
+  if (text !== null && plain.length === 0) return null;
+  const left = plain.length
+    ? ' Still holding a value: ' + plain.slice(0, 10).join(', ') + (plain.length > 10 ? ' and ' + (plain.length - 10) + ' more' : '') + '.'
+    : '';
+  return 'zn: ' + path.basename(abs) + ' holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv).' + left + ' Ask the user to run `' +
+    znCommand('env shadow ' + path.basename(abs)) + '` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use.' +
+    (plain.length ? ' A value that is too short for that stays in the file: store it with `' + znCommand('secret set <NAME>') + '` and write __ZN_<NAME>__ in its place.' : '');
 }
 
 /** The refusal for a file on another computer whose name says it can hold a secret. */
@@ -149,10 +157,12 @@ function keyFileDenial(p, c, opts) {
   }
   const r = resolvedOrDeny(p, opts);
   if (r.deny) return r.deny;
-  const text = readHead(r.abs, KEY_SCAN_BYTES);
-  if (text === null) return null; // missing file: nothing to protect
-  if (text === NOT_A_FILE && leadsFar(r.abs) !== null) return farFileDenial(r.abs) + ' (rule: secret-file:credential)';
-  if (text === NOT_A_FILE || PRIVATE_KEY_RE.test(text)) return credentialDenial(p, c);
+  for (const abs of r.places) {
+    const text = readHead(abs, KEY_SCAN_BYTES);
+    if (text === null) continue; // missing file: nothing to protect
+    if (text === NOT_A_FILE && leadsFar(abs) !== null) return farFileDenial(abs) + ' (rule: secret-file:credential)';
+    if (text === NOT_A_FILE || PRIVATE_KEY_RE.test(text)) return credentialDenial(p, c);
+  }
   return null;
 }
 
@@ -169,11 +179,14 @@ function keyFileGlobDenial(p, c, opts) {
     // A Windows spelling (/c/x/*.pem, //c/x/*.pem) is mapped to the drive form before the folder is listed.
     const spelledAlt = winSpelled(expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text, opts);
     if (spelledAlt.unresolved) return credentialDenial(p, broad);
-    const abs = slash(path.resolve(opts.cwd || ctx.cwd, spelledAlt.text));
-    const hits = globOnDisk(abs, opts.budget);
-    if (hits === 'too-slow') return TOO_SLOW_MESSAGE;
-    if (hits === 'too-broad') return credentialDenial(p, broad);
-    for (const hit of hits || []) {
+    const hits = [];
+    for (const place of placesOf(spelledAlt.text, opts.cwd || ctx.cwd)) {
+      const found = globOnDisk(slash(place), opts.budget);
+      if (found === 'too-slow') return TOO_SLOW_MESSAGE;
+      if (found === 'too-broad') return credentialDenial(p, broad);
+      if (found) hits.push(...found);
+    }
+    for (const hit of hits) {
       const hc = classifyPath(hit, { ...opts, ctx });
       if (!hc || hc.kind !== 'keyfile') continue;
       if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
