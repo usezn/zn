@@ -53,7 +53,7 @@ RUN cargo build --locked --release \
 # --- Stage 2: runtime --------------------------------------------------------
 # Debian 13 (trixie) distroless: the Debian 12 images are no longer rebuilt, so they keep
 # an unpatched libssl3. The binary is built on bookworm (older glibc) and runs unchanged here.
-FROM gcr.io/distroless/cc-debian13@sha256:58e12be899275afaa05f1b03051ab19037ed7f252528e57a3a9ad7e220a62578
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
 
 COPY --from=builder /build/target/release/zn /zn
 
