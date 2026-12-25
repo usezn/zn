@@ -118,11 +118,21 @@ fn check_jwt(token: &str, secret: &str) -> JwtCheck {
     // A token is not valid before its `nbf` (not before) time, when present.
     validation.validate_nbf = true;
     match decode::<Claims>(token, &decoding_key, &validation) {
-        Ok(data) => match context_from_claims(&data.claims) {
-            Some(ctx) => JwtCheck::Granted(ctx),
-            None => JwtCheck::NoRole(data.claims.sub),
-        },
-        Err(_) => JwtCheck::Invalid,
+        // No header extension is understood, so a token that marks one as
+        // critical is refused (RFC 7515 section 4.1.11). Header members that
+        // are never read stay strict: no embedded key, and any member outside
+        // the standard ones must be a string.
+        Ok(data)
+            if data.header.crit.is_none()
+                && data.header.jwk.is_none()
+                && data.header.extras.inner().values().all(|v| v.is_string()) =>
+        {
+            match context_from_claims(&data.claims) {
+                Some(ctx) => JwtCheck::Granted(ctx),
+                None => JwtCheck::NoRole(data.claims.sub),
+            }
+        }
+        _ => JwtCheck::Invalid,
     }
 }
 
@@ -243,7 +253,12 @@ pub async fn api_key_auth(mut request: Request, next: Next) -> Result<Response, 
             }
 
             // 3. Try JWT validation: access comes only from explicit roles
-            if let Some(secret) = &config.jwt_secret {
+            // A blank secret counts as not set, as a blank legacy key does.
+            if let Some(secret) = config
+                .jwt_secret
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
                 match check_jwt(&token, secret) {
                     JwtCheck::Granted(ctx) => {
                         request.extensions_mut().insert(ctx);
@@ -554,6 +569,230 @@ mod tests {
         assert!(matches!(check_jwt(&t, SECRET), JwtCheck::NoRole(_)));
     }
 
+    // --- Tokens that `encode` cannot write ---
+
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use serde_json::{json, Value};
+
+    /// A token with exactly these header and claims texts, signed with `secret`.
+    fn signed_with(header: &str, claims: &str, secret: &str, alg: Algorithm) -> String {
+        let message = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header),
+            URL_SAFE_NO_PAD.encode(claims)
+        );
+        let key = EncodingKey::from_secret(secret.as_bytes());
+        let signature =
+            jsonwebtoken::crypto::sign(message.as_bytes(), &key, alg).expect("sign test token");
+        format!("{message}.{signature}")
+    }
+
+    fn signed(header: &str, claims: &str) -> String {
+        signed_with(header, claims, SECRET, Algorithm::HS256)
+    }
+
+    const HS256_HEADER: &str = r#"{"alg":"HS256","typ":"JWT"}"#;
+
+    fn superadmin_claims() -> Value {
+        json!({"sub": "ops@example.com", "exp": now() + 600, "roles": ["superadmin"]})
+    }
+
+    fn with_claim(name: &str, value: Value) -> String {
+        let mut claims = superadmin_claims();
+        claims[name] = value;
+        signed(HS256_HEADER, &claims.to_string())
+    }
+
+    fn without_claim(name: &str) -> String {
+        let mut claims = superadmin_claims();
+        claims.as_object_mut().expect("an object").remove(name);
+        signed(HS256_HEADER, &claims.to_string())
+    }
+
+    /// A token with good claims whose header has these members too.
+    fn with_header_members(members: Value) -> String {
+        let mut header: Value = serde_json::from_str(HS256_HEADER).expect("header");
+        for (name, value) in members.as_object().expect("an object") {
+            header[name.as_str()] = value.clone();
+        }
+        signed(&header.to_string(), &superadmin_claims().to_string())
+    }
+
+    /// Checks every case and reports all that differ, not only the first.
+    fn assert_outcomes(expected: &str, cases: Vec<(&str, String)>) {
+        let wrong: Vec<String> = cases
+            .into_iter()
+            .filter_map(|(name, token)| {
+                let outcome = match check_jwt(&token, SECRET) {
+                    JwtCheck::Granted(_) => "granted",
+                    JwtCheck::NoRole(_) => "no role",
+                    JwtCheck::Invalid => "invalid",
+                };
+                (outcome != expected).then(|| format!("{name}: {outcome}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "expected {expected}, got {wrong:?}");
+    }
+
+    #[test]
+    fn unknown_header_members_must_be_strings() {
+        assert_outcomes(
+            "invalid",
+            vec![
+                ("number", with_header_members(json!({"x": 1}))),
+                ("boolean", with_header_members(json!({"x": true}))),
+                ("null", with_header_members(json!({"x": null}))),
+                ("list", with_header_members(json!({"x": ["a"]}))),
+                ("object", with_header_members(json!({"x": {"a": 1}}))),
+            ],
+        );
+        assert_outcomes(
+            "granted",
+            vec![("string", with_header_members(json!({"x": "y"})))],
+        );
+    }
+
+    #[test]
+    fn a_key_embedded_in_the_header_is_refused() {
+        let rsa = json!({"kty": "RSA", "n": "AQAB", "e": "AQAB"});
+        assert_outcomes(
+            "invalid",
+            vec![
+                (
+                    "unknown key type",
+                    with_header_members(json!({"jwk": {"kty": "XYZ"}})),
+                ),
+                ("known key type", with_header_members(json!({"jwk": rsa}))),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_token_with_critical_header_members_is_refused() {
+        // RFC 7515 section 4.1.11: none of them is understood here.
+        assert_outcomes(
+            "invalid",
+            vec![
+                (
+                    "b64 false",
+                    with_header_members(json!({"crit": ["b64"], "b64": false})),
+                ),
+                (
+                    "string member",
+                    with_header_members(json!({"crit": ["x"], "x": "y"})),
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn audience_claim() {
+        // No audience is configured, so a token made for one is not for us.
+        assert_outcomes(
+            "invalid",
+            vec![
+                ("string", with_claim("aud", json!("zn"))),
+                ("list", with_claim("aud", json!(["zn"]))),
+            ],
+        );
+        // A value that names no audience is ignored.
+        assert_outcomes("granted", vec![("number", with_claim("aud", json!(5)))]);
+    }
+
+    #[test]
+    fn expiry_claim() {
+        assert_outcomes(
+            "granted",
+            vec![("inside the leeway", with_claim("exp", json!(now() - 30)))],
+        );
+        let later = now() + 600;
+        assert_outcomes(
+            "invalid",
+            vec![
+                ("float", with_claim("exp", json!(later as f64 + 0.5))),
+                ("string", with_claim("exp", json!(later.to_string()))),
+                ("negative", with_claim("exp", json!(-1))),
+                ("null", with_claim("exp", json!(null))),
+                ("missing", without_claim("exp")),
+            ],
+        );
+    }
+
+    #[test]
+    fn not_before_and_issued_at_claims() {
+        assert_outcomes(
+            "invalid",
+            vec![
+                ("nbf string", with_claim("nbf", json!("0"))),
+                ("nbf negative", with_claim("nbf", json!(-1))),
+            ],
+        );
+        assert_outcomes(
+            "granted",
+            vec![
+                ("nbf float", with_claim("nbf", json!(now() as f64 - 10.5))),
+                // `iat` is not checked.
+                ("iat in the future", with_claim("iat", json!(now() + 3600))),
+            ],
+        );
+    }
+
+    #[test]
+    fn claims_of_the_wrong_type_or_given_twice_are_refused() {
+        let exp = now() + 600;
+        let roles_twice =
+            format!(r#"{{"sub":"a","exp":{exp},"roles":["viewer"],"roles":["superadmin"]}}"#);
+        let exp_twice = format!(r#"{{"sub":"a","exp":{exp},"exp":{exp},"roles":["superadmin"]}}"#);
+        assert_outcomes(
+            "invalid",
+            vec![
+                ("sub missing", without_claim("sub")),
+                ("sub number", with_claim("sub", json!(1))),
+                ("roles string", with_claim("roles", json!("superadmin"))),
+                ("roles twice", signed(HS256_HEADER, &roles_twice)),
+                ("exp twice", signed(HS256_HEADER, &exp_twice)),
+            ],
+        );
+    }
+
+    #[test]
+    fn only_a_well_formed_hs256_token_is_accepted() {
+        let claims = superadmin_claims().to_string();
+        let good = signed(HS256_HEADER, &claims);
+        assert_outcomes("granted", vec![("good token", good.clone())]);
+
+        let parts: Vec<&str> = good.split('.').collect();
+        let padded = |i: usize| {
+            let mut changed: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+            changed[i].push('=');
+            changed.join(".")
+        };
+        // The same signature bytes with one of the two unused bits of the last character set.
+        const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let last = good.chars().last().expect("a signature");
+        let other = ALPHABET.as_bytes()[ALPHABET.find(last).expect("base64url") ^ 1] as char;
+        let trailing_bits = format!("{}{other}", &good[..good.len() - 1]);
+
+        assert_outcomes(
+            "invalid",
+            vec![
+                ("alg in lower case", signed(r#"{"alg":"hs256"}"#, &claims)),
+                ("alg missing", signed(r#"{"typ":"JWT"}"#, &claims)),
+                ("alg RS256", signed(r#"{"alg":"RS256"}"#, &claims)),
+                (
+                    "HS512 signature",
+                    signed_with(HS256_HEADER, &claims, SECRET, Algorithm::HS512),
+                ),
+                ("padded header", padded(0)),
+                ("padded claims", padded(1)),
+                ("padded signature", padded(2)),
+                ("fourth part", format!("{good}.e30")),
+                ("space inside", format!("{} {}", &good[..10], &good[10..])),
+                ("unused bits set", trailing_bits),
+            ],
+        );
+    }
+
     #[test]
     fn bearer_prefix_and_query_values() {
         assert_eq!(strip_bearer("Bearer abc"), "abc");
@@ -812,6 +1051,23 @@ mod tests {
         );
         assert_eq!(call(&format!("{}?token=%09", sse(&url)), None).await.0, 401);
         assert_eq!(call(&url, bearer("   ")).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn a_blank_jwt_secret_set_by_hand_accepts_no_token() {
+        for secret in ["", "   "] {
+            let url = serve_config(Some(AuthConfig {
+                api_key: None,
+                jwt_secret: Some(secret.to_string()),
+                tenant_store: None,
+            }))
+            .await;
+            let claims = superadmin_claims().to_string();
+            let t = signed_with(HS256_HEADER, &claims, secret, Algorithm::HS256);
+            assert_eq!(call(&url, bearer(&t)).await.0, 401, "{secret:?}");
+            // Authentication stays required: a blank secret does not open the server.
+            assert_eq!(call(&url, None).await.0, 401, "{secret:?}");
+        }
     }
 
     #[tokio::test]
