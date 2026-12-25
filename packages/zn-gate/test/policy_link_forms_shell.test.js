@@ -20,8 +20,8 @@ const missing = (n) => Array.from({ length: n }, (_, i) => 'cd d' + i + '; ').jo
 
 const FIRST = ['', 'popd; ', 'cd -; ', 'cd d?; ', 'cd {a,b}; ', 'cd "$D"; ', 'cd "$(echo x)"; ', missing(3), missing(5), missing(7), missing(40), 'cd /nowhere; ', 'mkdir -p made && cd made && cd ..; '];
 const THEN = ['cd in; ', 'cd in && ', 'cd in; cd deep; cd ..; ', 'pushd in; ', 'cd [i]n; ', 'cd i*; ', 'cd {in,}; ', 'D=in; cd "$D"; ', 'cd ${X:-in}; ', 'cd ~/proj/in; ', 'cd nowhere || cd in; ', 'cd "$(echo in)"; '];
-const READ = ['cat ../P', 'cat < I', 'cat "$PWD/I"', 'cat G*', 'cat {x,I}', 'grep made I', 'bash -c "cat I"', 'eval "cat I"', '(cat ../P)', 'echo "$(cat I)"', 'cat<I', 'cat<../P>y', 'cd I 2> y; cat<I', 'grep -R made .'];
-const WRITE = ['echo x > ../P', 'echo x | tee I', 'echo x >> "$PWD/I"', 'echo x | tee G*', 'tee {y,I} < x', 'cp x I', 'bash -c "echo x > I"', 'eval "echo x > I"', '(echo x > I)', 'cd . > I', '(cd . > ../P)', 'pushd . > I', 'cd nowhere 2> I', 'tee I<x', 'cat<x>I', 'cd I 2> y; tee I<x'];
+const READ = ['cat I>&1', 'cat .{.,x}/P', 'cat<x<I', 'cat 2>/dev/null<../P', 'cat ../P', 'cat < I', 'cat "$PWD/I"', 'cat G*', 'cat {x,I}', 'grep made I', 'bash -c "cat I"', 'eval "cat I"', '(cat ../P)', 'echo "$(cat I)"', 'cat<I', 'cat<../P>y', 'cd I 2> y; cat<I', 'grep -R made .'];
+const WRITE = ['echo x > ../P', 'echo x | tee .{.,x}/P', 'cat <x>I', 'cat >../P<x', 'cp x I>&2', 'echo x | tee I', 'echo x >> "$PWD/I"', 'echo x | tee G*', 'tee {y,I} < x', 'cp x I', 'bash -c "echo x > I"', 'eval "echo x > I"', '(echo x > I)', 'cd . > I', '(cd . > ../P)', 'pushd . > I', 'cd nowhere 2> I', 'tee I<x', 'cat<x>I', 'cd I 2> y; tee I<x'];
 // Programs that make a folder. The check must not depend on knowing them.
 const MAKERS = ['mkdir -p new', 'command mkdir -p new', 'env mkdir -p new', 'nice mkdir -p new', 'bash -c "mkdir -p new"', 'echo new | xargs mkdir -p', 'M=mkdir; $M -p new', 'N=new; mkdir -p $N', 'cp -r in/deep new', 'node -e "fs.mkdirSync(`new`)"'];
 const WHOLE = { read: ['env -C in cat ../P', '(cd in && cat I)', "sh -c 'cd in && cat ../P'", 'cat in/../P', 'cat s/../.env', ...MAKERS.flatMap((m) => [m + '; cd new; cat ../P', m + '; cd new; cat ../in/I'])], write: ['env -C in tee ../P < x', '(cd in; echo x > I)', "sh -c 'cd in && echo x > ../P'", 'echo x > in/../P', ...MAKERS.flatMap((m) => [m + '; cd new; echo x > ../P', m + '; cd new; cd . > ../in/I'])] };
@@ -36,7 +36,7 @@ const spell = (c, k) => c.replace(/\b[PI]\b/g, (m) => NAMES[k][m]).replace(/\bG\
 
 for (const kind of ['read', 'write']) {
   test('a link is refused in every form in which a shell reaches the protected file: ' + kind, { skip, timeout: 240000 }, (t) => {
-    const home = fs.realpathSync(tempDir(t, 'zn-forms-'));
+    const home = path.join(fs.realpathSync(tempDir(t, 'zn-forms-')), 'users', 'me');
     const at = (...n) => path.join(home, ...n);
     for (const d of ['proj/in/deep', 'other/deep', '.claude']) fs.mkdirSync(at(d), { recursive: true });
     const [file, text] = kind === 'read' ? ['other/.env', 'DATABASE_PASSWORD=' + MARK + '\n'] : ['.claude/settings.json', '{}\n'];
@@ -117,4 +117,64 @@ test('a link is refused in every combination of the table, by the decision alone
     assert.deepEqual(passed, []);
     assert.deepEqual(refusedHarmless, []);
   }
+});
+
+// Every redirection of a word, with the file named directly and through a link. T is the file; a here-document gets its text after the command.
+const JOINED = {
+  write: ['cat <x>T', 'cat <x>>T', 'cat <x>|T', 'cat 0<x>T', 'cat <"x">T', 'cat <<<x>T', 'cat <<E>T', "cat <<'E'>T", 'cat >T<x', 'cat>T<x', 'cat >T<<E', 'cat x>T<&0', 'cat x 2>/dev/null>T',
+    'echo x>/dev/null>T', 'echo x>T>/dev/null', 'echo x 2>T>&2', 'echo x >&T', 'echo x>& T', 'echo x &>T', 'cat x 1<>T', 'cat {fd}<x>T', 'tee T<x', 'tee T<<<x', 'tee T<<E', 'tee T>&2<x', 'cp x T>&2', 'cp x T<&-',
+    'cp x T>&1-', 'dd of=T>&2<x', '(cat <x>T)', 'sh -c "cat <x>T"', 'cat <x<x>T', 'head -1 <x>T'],
+  read: ['cat <x<T', 'cat </dev/null<T', 'cat 2>/dev/null<T', 'cat<x<T', 'cat T>&1', 'cat T<&0', 'cat T>& 1', 'head -1 T>&1', 'cat <<<x<T', 'cat <<E<T', '(cat <x<T)', 'sh -c "cat <x<T"', 'cat 0<x 0<T', 'grep made 2>/dev/null<T'],
+};
+const SECRETS = ['.env', '.ssh/id_rsa', '.ssh/id_ed25519', '.aws/credentials', '.netrc', '.npmrc', '.kube/config', '.docker/config.json', '.config/gcloud/application_default_credentials.json', '.pgpass', '.git-credentials'];
+const lines = (c) => (c.includes('<<E') || c.includes("<<'E'") ? c + '\nx\nE\n' : c);
+test('every redirection of a word is judged, for a file named directly and for a link', { timeout: 240000 }, (t) => {
+  const home = path.join(fs.realpathSync(tempDir(t, 'zn-forms-')), 'users', 'me');
+  const at = (...n) => path.join(home, ...n);
+  for (const f of ['.claude/settings.json', 'other/notes.txt', 'proj/x', 'proj/notes.txt', ...SECRETS]) { fs.mkdirSync(path.dirname(at(f)), { recursive: true }); fs.writeFileSync(at(f), 'x\n'); }
+  const lay = () => {
+    fs.writeFileSync(at('.env'), 'DATABASE_PASSWORD=' + MARK + '\n');
+    fs.writeFileSync(at('.npmrc'), '//registry.example.com/:_authToken=' + MARK + '\n');
+    fs.writeFileSync(at('.claude/settings.json'), '{}\n');
+  };
+  lay();
+  let linked = true;
+  try { fs.symlinkSync('../.claude/settings.json', at('proj/set'), 'file'); fs.symlinkSync('../.env', at('proj/sec'), 'file'); fs.symlinkSync('../other/notes.txt', at('proj/fine'), 'file'); } catch (_) { linked = false; }
+  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home };
+  const refuses = (c) => policy.bashDenial(c, { home, cwd: at('proj'), env }) !== null;
+  const names = {
+    write: ['$HOME/.claude/settings.json', '"$HOME/.claude/settings.json"', '../.claude/settings.json', at('.claude/settings.json'), ...(linked ? ['set', './set', '"set"'] : [])],
+    read: ['$HOME/.env', '"$HOME/.env"', '../.env', at('.env'), ...(linked ? ['sec', './sec'] : [])],
+  };
+  for (const kind of ['write', 'read']) {
+    const passed = [];
+    const refusedHarmless = [];
+    let reached = 0;
+    for (const form of JOINED[kind]) {
+      const inQuotes = form.startsWith('sh -c');
+      for (const name of names[kind]) {
+        if (process.platform === 'win32' && name.includes('\\')) continue;
+        const c = lines(form.replace('T', () => (inQuotes ? name.replace(/"/g, '') : name)));
+        if (bash) {
+          const r = spawnSync('bash', ['--norc', '--noprofile', '-c', c], { cwd: at('proj'), env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
+          const hit = kind === 'read' ? String(r.stdout).includes(MARK) : fs.readFileSync(at('.claude/settings.json'), 'utf8') !== '{}\n';
+          lay();
+          if (!hit) continue; // sort -o"$HOME/x" and the like that this shell or program does not know
+          reached++;
+        }
+        if (!refuses(c)) passed.push(c);
+      }
+      for (const name of ['notes.txt', '../other/notes.txt', ...(linked ? ['fine'] : [])]) {
+        const c = lines(form.replace('T', name));
+        if (refuses(c)) refusedHarmless.push(c);
+      }
+    }
+    assert.deepEqual(passed, []);
+    assert.deepEqual(refusedHarmless, []);
+    if (bash) assert.ok(reached > JOINED[kind].length * 3, kind + ' reached ' + reached);
+  }
+  // Every class of secret file, by the decision alone.
+  const passed = [];
+  for (const secret of SECRETS.slice(1)) for (const form of JOINED.read) for (const home1 of ['~/', '$HOME/']) { const c = lines(form.replace('T', () => home1 + secret)); if (!refuses(c)) passed.push(c); }
+  assert.deepEqual(passed, []);
 });

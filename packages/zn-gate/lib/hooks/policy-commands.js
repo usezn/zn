@@ -20,7 +20,7 @@ module.exports = (function policyCommands(deps) {
     bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, linkedAfterCd, settingsLinksNamed, namesOnDisk, ruleNames, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
     classifyWordOnce, namesDotenv, readDenial, overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial,
     dotenvxGetDenial, dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch,
-    scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE, gluedRedirect, gluedInput,
+    scanFirstCommand, REDIRECT_OP_WORD_RE, redirectionsOf,
     dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS, DOTENV_RUNNERS,
     DOTENV_DEFAULT_FILE, DOTENV_CASCADE, cascadeFilesIn, DOTENVX_NO_LOAD_SUBS, DOTENVX_KEYS_SUBS, DOTENV_KEYS_FILE,
     DOTENVX_KNOWN_SUBS, DOTENV_VALUE_OPTIONS, PACKAGE_RUNNERS, PACKAGE_RUNNER_PAIRS, PACKAGE_RUNNER_PAIR_HEADS,
@@ -71,7 +71,7 @@ function wordsAfterCd(readings) {
 function cdTargets(words) {
   const out = new Map();
   for (const w of words) {
-    if (w.redirectTarget || out.has(w.seq) || !CD_CMDS.has(bareHead(w.head).toLowerCase()) || /^(?:-.+|\/d|)$/i.test(w.text) || CD_CMDS.has(bareHead(w.text).toLowerCase())) continue;
+    if (w.redirectTarget || w.input || out.has(w.seq) || !CD_CMDS.has(bareHead(w.head).toLowerCase()) || /^(?:-.+|\/d|)$/i.test(w.text) || CD_CMDS.has(bareHead(w.text).toLowerCase())) continue;
     out.set(w.seq, w.seq + ':' + w.text);
   }
   return [...out.values()];
@@ -98,52 +98,42 @@ function allWords(cmd, posix = false) {
     const gi = gitStart(scan.words);
     const sub = gi >= 0 ? gitSubcommand(scan.words.slice(gi)) : '';
     const gitArgs = sub ? scan.words.map((x) => x.text) : null;
+    // What the last operator of the word before left open: its file is this word.
+    let open = null;
     for (let k = 0; k < scan.words.length; k++) {
       const w = scan.words[k];
-      const prev = k > 0 ? scan.words[k - 1].text : '';
-      const prevRaw = k > 0 ? rest.slice(scan.words[k - 1].start, scan.words[k - 1].end) : '';
       const raw = rest.slice(w.start, w.end);
-      // The operator can sit at the end of the word before (`echo x> file`, `echo x>> file`) or inside the word
-      // (`echo x>file`): a redirect whatever the program, bash, cmd.exe or PowerShell.
-      const glued = gluedRedirect(raw);
-      const prefixRaw = glued ? raw.slice(0, glued.at) : '';
-      // A descriptor in front (`2>x`, `{fd}>x`) belongs to the operator; any other prefix is an argument of its own.
-      const gluedOp = glued !== null && !REDIRECT_FD_PREFIX_RE.test(prefixRaw);
-      // `<>` opens a file for reading AND writing (`1<> .env`, `{fd}<>.env`, `x<>.env`): it is a write redirection.
-      const rwAt = glued === null ? raw.indexOf('<>') : -1;
-      const afterOp = REDIRECT_OP_WORD_RE.test(prev) || GLUED_END_RE.test(prevRaw) || RW_END_RE.test(prevRaw);
-      const isRedirTarget = afterOp || /^(?:[0-9]*|\*)(?:>\||>>?)./.test(w.text) || glued !== null || rwAt >= 0;
-      let t = w.text;
-      let targetRaw = raw;
-      if (rwAt >= 0) {
-        const before = raw.slice(0, rwAt);
-        if (before && !REDIRECT_FD_PREFIX_RE.test(before)) out.push({ text: dequoteFragment(before, posix), redirectTarget: afterOp, head, seq: guard, sub, gitArgs, git: gi >= 0 });
-        targetRaw = raw.slice(rwAt + 2);
-        t = dequoteFragment(targetRaw, posix);
+      const found = redirectionsOf(raw, posix === WIN_SEPARATOR_READING);
+      const at = { head, seq: guard, sub, gitArgs, git: gi >= 0, opAfter: scan.operator };
+      // The file of a redirection. On Windows a drive path after `>` is taken as typed: its backslashes are separators, not escapes.
+      const file = (piece, op) => {
+        const typed = op.out && /^[A-Za-z]:\\/.test(piece) && !/['"]/.test(piece);
+        out.push({ ...at, text: typed ? piece : dequoteFragment(piece, posix), redirectTarget: op.out, input: !op.out });
+      };
+      if (!found) {
+        // A quoted operator (">x", or ">" before a word) counts as one too.
+        const quoted = /^(?:[0-9]*|\*)(?:>\||>>?)./.test(w.text) || (k > 0 && REDIRECT_OP_WORD_RE.test(scan.words[k - 1].text));
+        if (open && !quoted) file(raw, open);
+        else out.push({ ...at, text: w.text.replace(/^(?:[0-9]*|\*)(?:>\||>>?)/, '').replace(/^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<>?/, ''), redirectTarget: quoted });
+        open = null;
+        continue;
       }
-      if (glued) {
-        targetRaw = raw.slice(glued.at + glued.len);
-        t = dequoteFragment(targetRaw, posix);
-        // `cat ~/.ssh/id_rsa>x` reads the file before it writes x: the part before the operator is checked as a word.
-        if (gluedOp) out.push({ text: dequoteFragment(prefixRaw, posix), redirectTarget: afterOp, head, seq: guard, sub, gitArgs, git: gi >= 0 });
+      // cat<file, tee x<file, cat x>&1, <in>out: the word before the first operator and every file are words of their own.
+      if (found.before) {
+        if (open) file(found.before, open);
+        else out.push({ ...at, text: dequoteFragment(found.before, posix), head: k === 0 ? commandName([{ text: dequoteFragment(found.before, posix) }]) : head, redirectTarget: false });
       }
-      // cat<file and tee x<file: the word before the operator and the file after it are words of their own too.
-      const from = gluedInput(glued ? prefixRaw : rwAt >= 0 ? '' : raw);
-      if (from) {
-        const at = { redirectTarget: false, head: k === 0 ? commandName([{ text: dequoteFragment(from.before, posix) }]) : head, seq: guard, sub, gitArgs, git: gi >= 0 };
-        if (k > 0) out.push({ ...at, text: dequoteFragment(from.before, posix), redirectTarget: afterOp });
-        out.push({ ...at, text: dequoteFragment(from.file, posix) });
-        if (from.out) out.push({ ...at, text: dequoteFragment(from.out, posix), redirectTarget: true });
-      }
-      // Input redirections: <file, 0<file, <>file (read and write), {fd}<file.
-      t = t.replace(/^(?:[0-9]*|\*)(?:>\||>>?)/, '').replace(/^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<>?/, '');
-      // A drive path after a redirect (cmd.exe and PowerShell write them with "\"): the backslashes are separators,
-      // not shell escapes, so the target is read as typed (C:\Users\me\.claude\*.json keeps its "\*").
-      if (isRedirTarget) {
-        const typed = targetRaw.replace(/^(?:[0-9]*|\*)(?:>\||>>?)/, '');
-        if (/^[A-Za-z]:\\/.test(typed) && !/['"]/.test(typed)) t = typed;
-      }
-      out.push({ text: t, redirectTarget: isRedirTarget, head, seq: guard, sub, gitArgs, git: gi >= 0, opAfter: scan.operator });
+      for (const op of found.ops) if (op.target) file(op.target, op);
+      const last = found.ops[found.ops.length - 1];
+      open = last.target ? null : last;
+    }
+    // x>&file: the scanner stops at the &, and the file is the word after it. A number or - is a descriptor (2>&1).
+    if (open && scan.operator === '&' && scan.words[scan.words.length - 1].end === scan.end && open.op === '>') {
+      const next = scanFirstCommand(rest.slice(scan.end + 1), posix).words[0];
+      const raw = next ? rest.slice(scan.end + 1 + next.start, scan.end + 1 + next.end) : '';
+      const found = redirectionsOf(raw, posix === WIN_SEPARATOR_READING);
+      const name = found ? found.before : raw;
+      if (name && !/^[0-9]*-?$/.test(name)) out.push({ text: dequoteFragment(name, posix), redirectTarget: true, head, seq: guard, sub, gitArgs, git: gi >= 0 });
     }
     rest = rest.slice(scan.end + 1);
   }
@@ -1793,8 +1783,7 @@ function bashDenialText(cmd, opts = {}) {
     if (entered.full) return TOO_MANY_MESSAGE;
     if (entered.moved) {
       const here = path.resolve(opts.cwd || process.cwd());
-      let dirs = entered.dirs.filter((d) => path.resolve(d) !== here);
-      if (dirs.length > CD_BASES_MAX) dirs = oneOfEach(dirs, readings, opts);
+      const dirs = entered.dirs.filter((d) => path.resolve(d) !== here);
       if (dirs.length > CD_BASES_FULL / 2) return TOO_MANY_MESSAGE;
       for (const cwd of dirs) {
         for (const code of codes) {
@@ -3214,31 +3203,44 @@ const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-loc
 // Interpreters and shells whose code argument can name a file inside quotes or brackets.
 const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
 const CD_BASES_MAX = 16; // above it, folders that are not on disk and lead to the same places are taken as one (oneOfEach)
-const CD_BASES_FULL = 128; // above it, the command is refused
-/* The folders that cd PATTERN can enter: a shell enters the only one, or the first one in its own order (by bytes or by the language), or none. */
-function firstNames(names) {
-  if (names.length <= CD_BASES_MAX) return names;
-  return [...new Set([...names].sort().slice(0, CD_BASES_MAX / 2).concat([...names].sort((a, b) => a.localeCompare(b)).slice(0, CD_BASES_MAX / 2)))];
+const CD_BASES_FULL = 256; // above it, the command is refused
+/* The most ".." a word can have once the shell has expanded it: no end when it has a variable whose value zn does not know, a substitution,
+   or a pattern, a list, a quote or a backslash next to a "." (.{.,x} and .? can be ".."). */
+function upsIn(w, opts) {
+  let t = String(w.text);
+  if (t.includes('$')) {
+    const unknown = opts.unknownVars;
+    if (!unknown || !unknown.size) t = expandEnv(t, opts.env || process.env).text.replace(/\$(?:PWD\b|\{PWD\})/g, '');
+  }
+  if (/[$`]/.test(t) || (t.includes('.') && /[{}*?[\]()'"\\]/.test(t.replace(/\\(?=\.\.(?:\\|$)|\w)/g, '/')))) return Infinity;
+  return t.split('..').length - 1;
 }
-
 /* One folder of each group of folders that are not on disk and from which every name of the command leads to the same place: the same folder on
    disk above them, and as many missing names below it. What a missing folder is called counts only when a rule knows the name (.claude,
-   hooks). No folder is left out without another that stands for it, so it does not matter which program of the command makes it. */
-function oneOfEach(dirs, readings, opts) {
-  const ups = readings.reduce((most, words) => Math.max(most, words.reduce((n, w) => n + (String(w.text).split('..').length - 1), 0)), 0);
+   hooks). No folder is left out without another that stands for it, so it does not matter which program of the command makes it.
+   `ups` is how many ".." one word (or one simple command) still to come can have. With `steps` (more cd follow), the folder on disk and
+   the first `ups` missing names below it are kept too: a cd that goes up from a deeper one leads to one of them, or stays as deep. */
+function oneOfEach(dirs, ups, opts, there, steps = false) {
   const known = ruleNames(opts);
   const out = new Map();
   for (const d of dirs) {
     let key = d;
-    if (leadsFar(d) === null && !exists(d)) {
+    const above = [];
+    if (leadsFar(d) === null && !there(d)) {
       const names = [];
       let on = d;
-      for (; !exists(on) && path.dirname(on) !== on; on = path.dirname(on)) {
-        const n = keyOf(path.basename(on));
-        names.unshift(n[0] === '.' || known.has(n.toLowerCase()) ? n : '');
+      for (; !there(on) && path.dirname(on) !== on; on = path.dirname(on)) {
+        if (steps && on !== d) above.push(on);
+        names.unshift(keyOf(path.basename(on)));
       }
-      // Below more missing folders than the command has "..", no name comes back to the disk.
-      key = on + '\0' + (names.some(Boolean) ? names.join('/') : Math.min(names.length, ups + 1));
+      const named = known(on, names);
+      // Below more missing folders than there are ".." to come, no name comes back to the disk.
+      const plain = !named.some(Boolean);
+      key = on + '\0' + (plain ? Math.min(names.length, ups + 1) : named.join('/'));
+      if (steps && plain) {
+        if (!out.has(on)) out.set(on, on);
+        above.reverse().slice(0, ups).forEach((a, i) => { const k = on + '\0' + (i + 1); if (!out.has(k)) out.set(k, a); });
+      }
     }
     if (!out.has(key)) out.set(key, d);
   }
@@ -3276,12 +3278,38 @@ function cdBasesOf(readings, opts, own = false) {
   let moved = false;
   let agentsDir = false;
   let full = false;
+  const looked = new Map(); // a folder -> whether it is on disk: looked up once for the whole command
+  const there = (d) => { if (!looked.has(d)) { overBudget(opts.budget, 1); looked.set(d, exists(d)); } return looked.get(d); };
+  // Where a cd to `target` leads from `b`: looked up on disk once for the whole command, each at the cost of one look.
+  const known = new Map();
+  const leadsTo = (b, target) => {
+    const key = b + '\0' + target;
+    if (known.has(key)) return known.get(key);
+    overBudget(opts.budget, 1);
+    const lex = path.resolve(b, target);
+    // cd ag, cd -P ag/..: with ag a link into .agents, the real place is the hook folder.
+    const pd = physicalDotDot(target, b);
+    const to = { places: new Set([lex]), agents: false };
+    if (pd) to.places.add(pd);
+    for (const x of pd ? [lex, pd] : [lex]) {
+      const real = realOf(x, process.platform === 'win32' ? fs.realpathSync : fs.realpathSync.native);
+      if (real !== null) to.places.add(real);
+    }
+    for (const x of to.places) if (x !== lex && AGENTS_SEG_RE.test(slash(x)) && !AGENTS_SEG_RE.test(slash(lex))) to.agents = true;
+    known.set(key, to);
+    return to;
+  };
   for (const words of readings) {
     if (full) break;
     let bases = [cwd];
     // The places before the last cd: cd - and popd lead back there (every place visited stays in `all`).
     let before = null;
     const elsewhere = ofEnvOrGit(words, own);
+    let rest = null;
+    const toCome = (k) => {
+      if (!rest) { rest = new Array(words.length + 1).fill(0); for (let i = words.length - 1; i >= 0; i--) rest[i] = Math.max(rest[i + 1], upsIn(words[i], opts)); }
+      return rest[k + 1];
+    };
     // The home folder too: cd $(true) and cd $UNSET go there. It is only where a later cd starts from.
     const lost = (t) => { unknown = true; before = bases; if (/[$`]/.test(t) && !bases.includes(home)) bases = [...bases, home]; };
     for (let k = 0; k < words.length; k++) {
@@ -3306,14 +3334,14 @@ function cdBasesOf(readings, opts, own = false) {
         if (chdir === null || chdir === '') continue;
       }
       moved = true;
-      // Each cd followed costs its new places; past the budget, the rest cannot be followed.
-      if (overBudget(opts.budget, bases.length)) { full = true; break; }
+      // Past the budget, the rest cannot be followed (leadsTo spends it).
+      if (overBudget(opts.budget, 1)) { full = true; break; }
       // The target: the next word of the same simple command that is not an option (cd -P dir, Set-Location -Path dir).
       let t = chdir !== null ? chdir.replace(/^["']|["']$/g, '') : '~';
       for (let j = k + 1; chdir === null && j < words.length && words[j].seq === words[k].seq; j++) {
         const bare = words[j].text.replace(/^["']|["']$/g, '');
         const x = /\{[^{}]*,[^{}]*\}$/.test(bare) ? bare : bare.replace(/[;)}]+$/, ''); // cd {a,b} keeps its braces
-        if (!x || (x.startsWith('-') && x !== '-')) continue;
+        if (!x || words[j].redirectTarget || words[j].input || (x.startsWith('-') && x !== '-')) continue; // cd <x in: x is no folder
         if (/^\/d$/i.test(x) && words[j + 1] && words[j + 1].seq === words[k].seq) continue; // cd /d DIR of cmd: an option, not drive D
         t = x;
         break;
@@ -3336,7 +3364,7 @@ function cdBasesOf(readings, opts, own = false) {
         unknown = true;
         const lists = expandBraces(expandedTarget);
         if (!lists) { full = true; break; }
-        named = lists.filter(Boolean).flatMap((x) => (/[*?[]/.test(x) ? bases.flatMap((b) => firstNames(namesOnDisk(winSpelled(x).text, b, opts.budget, true).map((n) => n.path))) : [x]));
+        named = lists.filter(Boolean).flatMap((x) => (/[*?[]/.test(x) ? bases.flatMap((b) => namesOnDisk(winSpelled(x).text, b, opts.budget, true).map((n) => n.path)) : [x]));
       }
       // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
       const spelledTarget = winSpelled(expandedTarget);
@@ -3346,22 +3374,13 @@ function cdBasesOf(readings, opts, own = false) {
       if (!named && process.platform === 'win32' && spelledTarget.text !== expandedTarget) targets.push(expandedTarget);
       let next = new Set(bases);
       for (const target of new Set(targets)) for (const b of path.isAbsolute(target) ? [cwd] : bases) {
-        const lex = path.resolve(b, target);
-        next.add(lex);
-        // cd ag, cd -P ag/..: with ag a link into .agents, the real place is the hook folder.
-        const pd = physicalDotDot(target, b);
-        const real = new Set();
-        if (pd) real.add(pd);
-        for (const x of pd ? [lex, pd] : [lex]) { const there = realOf(x, process.platform === 'win32' ? fs.realpathSync : fs.realpathSync.native); if (there !== null) real.add(there); }
-        for (const x of real) {
-          if (x === lex) continue;
-          next.add(x);
-          if (AGENTS_SEG_RE.test(slash(x)) && !AGENTS_SEG_RE.test(slash(lex))) agentsDir = true;
-        }
+        const to = leadsTo(b, target);
+        for (const x of to.places) next.add(x);
+        if (to.agents) agentsDir = true;
       }
       if (next.size > CD_BASES_MAX) {
-        if (overBudget(opts.budget, next.size)) { full = true; break; }
-        next = new Set(oneOfEach(next, readings, opts));
+        next = new Set(oneOfEach(next, toCome(k), opts, there, true));
+        if (overBudget(opts.budget, 0)) { full = true; break; }
       }
       if (next.size > CD_BASES_FULL) { full = true; break; }
       before = bases;
@@ -3371,8 +3390,17 @@ function cdBasesOf(readings, opts, own = false) {
   }
   let dirs = [...all];
   if (dirs.length > CD_BASES_MAX && !full) {
-    if (overBudget(opts.budget, dirs.length)) full = true;
-    else dirs = oneOfEach(dirs, readings, opts);
+    if (overBudget(opts.budget, 0)) full = true;
+    else {
+      // Here each name is used from the folder it stands in: only the ".." of one simple command count.
+      let ups = 0;
+      for (const words of readings) {
+        const bySeq = new Map();
+        for (const w of words) bySeq.set(w.seq, (bySeq.get(w.seq) || 0) + upsIn(w, opts));
+        ups = Math.max(ups, ...bySeq.values());
+      }
+      dirs = oneOfEach(dirs, ups, opts, there);
+    }
   }
   return { dirs, unknown: unknown || full, moved, agentsDir, full };
 }

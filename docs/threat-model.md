@@ -98,11 +98,15 @@ command (a path built inside a script, in inline code such as
 `python -c "open(...)"`, or with a variable set earlier in the same command) is
 not seen. For these files and folders, paths are checked after `~`, variables and symlinks are resolved,
 and globs and brace lists are checked against the files that exist now and
-against the names they could match. A name after a `cd` is checked in every folder
-the command can be in, also when the `cd` fails. Still not seen: a write whose folder or
-file name the command only works out while it runs (such as `cd "$DIR"` or
-`> "$FILE"`), when the link is not in the project, in your home folder or in a folder
-that the command names; and what a script writes.
+against the names they could match. A name after a `cd` is checked in every folder the
+command can be in, also when the `cd` fails. Still not seen: a write after a `cd` whose
+folder the command only works out while it runs (such as `cd "$DIR"`), when the link is
+not in the project, in your home folder or in a folder that the command names; a path
+that starts with `$OLDPWD`, `~-`, a cut of `$PWD` such as `${PWD%/*}`, or a variable
+that the same command sets; a link or a folder that the same command makes or copies,
+and a link that leads to a folder that is not there until the command makes it; the
+patterns `.?` and `.*` where the shell lets them match `..` (sh, and bash before 5.2);
+and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,

@@ -54,8 +54,8 @@ const {
 });
 const {
   gpgSecretExportDenial, credentialAfterCd, readDenial, keyFileDenial, writeDenial, mcpPathDenial, writtenByProgram,
-  instructionWriteInPatch, scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE,
-  gluedRedirect, gluedInput, dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS,
+  instructionWriteInPatch, scanFirstCommand, REDIRECT_OP_WORD_RE,
+  redirectionsOf, dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS,
   DOTENV_RUNNERS, DOTENV_DEFAULT_FILE, DOTENV_CASCADE, cascadeFilesIn, DOTENVX_NO_LOAD_SUBS, DOTENVX_KEYS_SUBS,
   DOTENV_KEYS_FILE, DOTENVX_KNOWN_SUBS, DOTENV_VALUE_OPTIONS, PACKAGE_RUNNERS, PACKAGE_RUNNER_PAIRS,
   PACKAGE_RUNNER_PAIR_HEADS, PACKAGE_RUNNER_FLAGS, PLAIN_NAME_RE, dotenvReadOnlyWord, AGENT_CONFIG_MENTION_RE,
@@ -86,7 +86,7 @@ const {
   classifyWordOnce, namesDotenv, readDenial,
   overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial, dotenvxGetDenial,
   dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch, scanFirstCommand,
-  REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE, gluedRedirect, gluedInput, dequoteFragment,
+  REDIRECT_OP_WORD_RE, redirectionsOf, dequoteFragment,
   SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS, DOTENV_RUNNERS, DOTENV_DEFAULT_FILE,
   DOTENV_CASCADE, cascadeFilesIn, DOTENVX_NO_LOAD_SUBS, DOTENVX_KEYS_SUBS, DOTENV_KEYS_FILE, DOTENVX_KNOWN_SUBS,
   DOTENV_VALUE_OPTIONS, PACKAGE_RUNNERS, PACKAGE_RUNNER_PAIRS, PACKAGE_RUNNER_PAIR_HEADS, PACKAGE_RUNNER_FLAGS,

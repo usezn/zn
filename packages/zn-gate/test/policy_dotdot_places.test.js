@@ -283,3 +283,29 @@ test('a folder under two names is searched once', { skip }, async (t) => {
   await handle('gemini', { hook_event_name: 'BeforeTool', session_id: 's', cwd: o.cwd, tool_name: 'grep_search', tool_input: { pattern: 'a', dir_path: 'same/deep/..' } }, o.home);
   assert.equal(listed, 1);
 });
+
+test('thirty folders of a project one after the other are allowed in every usual form, and a link in the last one is still found', (t) => {
+  const names = ('api web core docs client ui auth db worker shared types config server mobile admin utils billing search email queue gateway logger ' +
+    'scripts infra examples plugins icons themes testing legacy').split(' ');
+  const root = fs.realpathSync(tempDir(t, 'zn-many-'));
+  const home = path.join(root, 'users', 'me');
+  const forms = [
+    (d, up) => `cd ${d} && true; cd ${up}; `, (d, up) => `cd ${d}; true; cd ${up}; `, (d, up) => `cd ${d} && true && cd ${up} && `, (d, up) => `cd ${d}\ntrue\ncd ${up}\n`,
+    (d) => `(cd ${d} && true); `, (d) => `pushd ${d}; true; popd; `, (d) => `cd ${d}; true; cd -; `, (d) => `cd ~/one/proj/${d} && true; `, (d) => `cd ../proj/${d} && true; `,
+  ];
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}\n');
+  let links = true;
+  for (const under of ['', 'packages/']) {
+    const proj = path.join(home, under ? 'two' : 'one', 'proj');
+    for (const n of names) fs.mkdirSync(path.join(proj, under + n), { recursive: true });
+    fs.writeFileSync(path.join(proj, 'x'), 'x\n');
+    try { fs.symlinkSync(path.join(home, '.claude', 'settings.json'), path.join(proj, under + 'legacy', 'inner'), 'file'); } catch (_) { links = false; }
+    for (const form of forms) {
+      const chain = names.map((n) => form(under + n, under ? '../..' : '..')).join('').replaceAll('~/one', under ? '~/two' : '~/one');
+      const judge = (c) => policy.bashDenial(c, { home, cwd: proj, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home } });
+      for (const end of ['npm test', 'cat x', 'echo done > out.txt']) assert.equal(judge(chain + end), null, form('X', '..') + end);
+      if (links) assert.ok(judge(chain + `cd ${under}legacy; echo x > inner`), form('X', '..') + 'inner');
+    }
+  }
+});

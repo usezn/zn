@@ -444,15 +444,34 @@ function homeRelClass(rel, fold) {
 }
 
 let namesOfRules = null;
-/* The names (lower case) of folders and files that some rule knows: the words of the rules, and the parts of the protected paths of this call. */
+/* Whether a rule can know a folder that is not on disk by its name. `on` is the nearest folder on disk above it and `names` the missing
+   names below that one. A rule starts at a name with a "." in front (.claude, .github) or at one of its own first names (gemini-cli); its
+   other names (config, hooks, plugins) count only below such a folder. The protected paths of this call are compared as whole paths. */
 function ruleNames(opts) {
   if (!namesOfRules) {
-    const words = [...AGENT_CONFIG_RES, ...CREDENTIAL_RES, ...HOME_PLUGIN_RES].map(([re]) => re.source).concat(GNUPG_DIR_RE.source, WSL_AGENT_DIR_RE.source);
-    namesOfRules = words.flatMap((x) => x.toLowerCase().replace(/\\(?=[^a-z0-9])/g, '').match(/[a-z0-9_.-]+\??/g) || []).flatMap((x) => (x.endsWith('?') ? [x.slice(0, -1), x.slice(0, -2)] : [x])).filter(Boolean);
+    const first = new Set();
+    const inner = new Set();
+    for (const re of [...[...AGENT_CONFIG_RES, ...CREDENTIAL_RES, ...HOME_PLUGIN_RES].map(([r]) => r), GNUPG_DIR_RE, WSL_AGENT_DIR_RE]) {
+      let below = false;
+      for (const x of re.source.toLowerCase().replace(/\\(?=[^a-z0-9])/g, '').match(/[a-z0-9_.-]+\??/g) || []) {
+        if (x[0] === '.') { below = !GNUPG_NAME_RE.test(re.source); continue; } // that rule has two first names, .gnupg and AppData
+        for (const n of x.endsWith('?') ? [x.slice(0, -1), x.slice(0, -2)] : [x]) if (n) (below ? inner : first).add(n);
+      }
+    }
+    namesOfRules = { first, inner };
   }
+  const { first, inner } = namesOfRules;
   const { creds, agent, znHome } = contextOf(opts);
-  const paths = [znHome || '', ...creds.files, ...creds.dirs, ...agent.dirs, ...agent.roots, ...agent.files, ...(agent.plugins || []), ...(agent.state || [])];
-  return new Set(namesOfRules.concat(paths.flatMap((p) => slash(String(p)).toLowerCase().split('/')).filter(Boolean)));
+  const paths = [znHome || '', ...creds.files, ...creds.dirs, ...agent.dirs, ...agent.roots, ...agent.files, ...(agent.plugins || []), ...(agent.state || [])]
+    .filter(Boolean).map((p) => slash(String(p)).toLowerCase());
+  const starts = (n) => n[0] === '.' || first.has(n);
+  return (on, names) => {
+    const low = names.map((n) => n.toLowerCase());
+    const top = slash(on).toLowerCase().replace(/\/+$/, '');
+    if (paths.some((p) => p === top + '/' + low[0] || p.startsWith(top + '/' + low[0] + '/'))) return names;
+    let below = top.split('/').some(starts);
+    return names.map((n, k) => { const s = starts(low[k]); const known = s || (below && inner.has(low[k])); below = below || s; return known ? n : ''; });
+  };
 }
 
 /* A write target zn cannot place on disk that may still name ~/.zn or an agent's plugins: a prefix that is a variable

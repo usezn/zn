@@ -359,53 +359,45 @@ function scanFirstCommand(cmd, posix = false) {
 
 // `>` or `>>` as a word of its own, with an optional fd or `*` (PowerShell: all streams) in front.
 const REDIRECT_OP_WORD_RE = /^(?:[0-9]*|\*)(?:>\||>>?)$/;
-// The same operator glued to the end of a word (`x>` in `echo x> file`), read on the raw source so a quoted ">" is not one.
-const GLUED_END_RE = /(?<![\\<>&])(?:>\||>>?)$/;
-// The read-write operator `<>` at the end of a word (`1<>`, `{fd}<>`, `x<>`): the next word is the file it opens for writing.
-const RW_END_RE = /<>$/;
 // What can stand in front of a redirect operator without being a word of its own: a file descriptor, `*` (PowerShell:
 // all streams) or a bash `{name}` descriptor.
 const REDIRECT_FD_PREFIX_RE = /^(?:[0-9]*|\*|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
+// A redirection operator, the longest one first. `out`: the word after it is a file that is written (<> opens it for both).
+const REDIRECT_OP_RE = /<<<|<<-?|<>|<|>>|>\||>/y;
+const WRITES_RE = /^(?:>>|>\||>|<>)$/;
 /**
- * `x>file`, `x>>file`, `"x">file`: find the first `>` of a raw word that is neither quoted nor escaped, in one pass
- * over the word. Returns {at, len} (the operator) or null when the word holds no such operator, has `<` before it,
- * or the operator is a descriptor copy (`>&2`) or the end of the word (a redirect whose target is the next word).
+ * Every redirection operator of a raw word that is neither quoted nor escaped, in order: `cat<a>b`, `x 2>a<b`, `<<E>f`, `{fd}>f`.
+ * Returns null when there is none, or { before, ops: [{ op, out, target }] }: the text before the first operator ('' when it is only a
+ * descriptor), and the raw text up to the next operator ('' when the file is the next word). With `winSep` a backslash is a path
+ * separator, as in PowerShell and cmd.exe, and escapes nothing.
  */
-function gluedRedirect(raw) {
+function redirectionsOf(raw, winSep = false) {
+  if (!/[<>]/.test(raw)) return null;
+  const ops = [];
+  let before = '';
+  let from = 0;
   let quote = null;
+  const close = (at) => {
+    const text = raw.slice(from, at);
+    if (ops.length) ops[ops.length - 1].target = text; else before = REDIRECT_FD_PREFIX_RE.test(text) ? '' : text;
+  };
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
     if (quote === "'") { if (ch === "'") quote = null; continue; }
-    if (ch === '\\') { i++; continue; }
+    if (ch === '\\' && !winSep) { i++; continue; }
     if (quote === '"') { if (ch === '"') quote = null; continue; }
     if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === '<') return null;
-    if (ch !== '>') continue;
-    const len = raw[i + 1] === '>' || raw[i + 1] === '|' ? 2 : 1; // `>|` overrides noclobber
-    const next = raw[i + len];
-    if (i === 0 || next === undefined || next === '&' || next === '>') return null;
-    return { at: i, len };
+    if (ch !== '<' && ch !== '>') continue;
+    REDIRECT_OP_RE.lastIndex = i;
+    const op = REDIRECT_OP_RE.exec(raw)[0];
+    close(i);
+    ops.push({ op, out: WRITES_RE.test(op), target: '' });
+    from = i + op.length;
+    i = from - 1;
   }
-  return null;
-}
-/**
- * `cat<file`: the text before the first `<` of a raw word that is neither quoted nor escaped, and the file after it; null when there is none, when
- * only a descriptor stands before it, or when it starts a here-document, a here-string, a `<(...)` or a `<>`. `out`: the file that `cat<file>out` writes.
- */
-function gluedInput(raw) {
-  let quote = null;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (quote === "'") { if (ch === "'") quote = null; continue; }
-    if (ch === '\\') { i++; continue; }
-    if (quote === '"') { if (ch === '"') quote = null; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch !== '<') continue;
-    const before = raw.slice(0, i);
-    const file = raw.slice(i + 1);
-    return !file || /^[<(>&]/.test(file) || REDIRECT_FD_PREFIX_RE.test(before) ? null : { before, file: file.split(/[<>]/)[0], out: (/>[>|]?([^<>&|].*)$/.exec(file) || [])[1] };
-  }
-  return null;
+  if (!ops.length) return null;
+  close(raw.length);
+  return { before, ops };
 }
 // The text of a piece of a raw word, quotes removed the way the scanner removes them.
 function dequoteFragment(frag, posix) {
@@ -1099,8 +1091,8 @@ const BRACE_LAUNCHERS = new Set(['eval', 'iex', 'invoke-expression', 'watch', 'e
 
   return {
     gpgSecretExportDenial, credentialAfterCd, readDenial, keyFileDenial, writeDenial, mcpPathDenial, writtenByProgram,
-    instructionWriteInPatch, scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE,
-    gluedRedirect, gluedInput, dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS,
+    instructionWriteInPatch, scanFirstCommand, REDIRECT_OP_WORD_RE,
+    redirectionsOf, dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS,
     DOTENV_RUNNERS, DOTENV_DEFAULT_FILE, DOTENV_CASCADE, cascadeFilesIn, DOTENVX_NO_LOAD_SUBS, DOTENVX_KEYS_SUBS,
     DOTENV_KEYS_FILE, DOTENVX_KNOWN_SUBS, DOTENV_VALUE_OPTIONS, PACKAGE_RUNNERS, PACKAGE_RUNNER_PAIRS,
     PACKAGE_RUNNER_PAIR_HEADS, PACKAGE_RUNNER_FLAGS, PLAIN_NAME_RE, dotenvReadOnlyWord, AGENT_CONFIG_MENTION_RE,
