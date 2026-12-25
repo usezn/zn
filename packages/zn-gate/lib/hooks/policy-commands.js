@@ -87,15 +87,40 @@ function cdCredentialOperand(w, text, afterCdKeys) {
   if (!cdReadCmds) cdReadCmds = new Set([...READ_ONLY_CMDS].filter((c) => !CD_NOT_READ.includes(c)).concat(CD_READ_EXTRA));
   return cdReadCmds.has(head) || (w.git && /^(?:show|cat-file|diff|log|grep|blame|apply|archive)$/.test(String(w.sub || '')));
 }
-/* sort -oFILE, sort -uoFILE: what stands after the first letters of an option of a program that can write, as words of their own. They are judged only
-   as the settings of zn or of an agent: most of them are no file at all. Not seen: a link to those settings after a comma (-Wl,-Map,LINK) or after
-   more than eight letters; the settings file itself is found there by its name. */
+/* sort -oFILE, sort -uoFILE, gcc -Wl,-Map,FILE,-x: what can be a file name joined to an option of a program that can write, as words of their own:
+   the text after each of the first eight letters, and from every place where the path of a settings file can begin, to the end of the word and to the
+   next comma, and never past a space (a commit message in -m"..." is no path). They are judged only as the settings of zn or of an agent: most of
+   them are no file at all. Not seen: a link to those settings with a name of its own, after a comma or after more than eight letters. */
+const GLUED_START_RE = /[/\\~${]|\.(?=[^0-9])|settings|hooks|config|mcp_config|opencode|gemini-cli|github-copilot|plugins?/gi;
+// A piece without any of these cannot name those files: no name of theirs, and nothing that the shell turns into one.
+const GLUED_NAME_RE = /[\\~${}*?[]|\.[^0-9./]|settings|hooks|config|opencode|gemini-cli|github-copilot|plugin/i;
+const PATH_LONGEST = 4096; // no system opens a longer path, so the time does not grow with the square of the word
 function gluedValues(words) {
   const out = [];
   for (const w of words) {
-    if (!w.head || w.redirectTarget || w.input || READ_ONLY_CMDS.has(w.head) || !/^-[A-Za-z0-9][^=]+$/.test(w.text)) continue;
-    const letters = /^-([A-Za-z0-9]{1,8})/.exec(w.text)[1].length;
-    for (let i = 2; i <= letters + 1 && i < w.text.length; i++) out.push({ ...w, text: w.text.slice(i), typed: w.text });
+    if (!w.head || w.redirectTarget || w.input || READ_ONLY_CMDS.has(w.head) || !/^--?[A-Za-z0-9]/.test(w.text)) continue;
+    const text = w.text;
+    const values = new Set();
+    // The commas outside braces, and the end of what can be a path.
+    const cuts = [];
+    const space = text.search(/\s/);
+    const end = space < 0 ? text.length : space;
+    for (let i = 0, depth = 0; i < end; i++) {
+      if (text[i] === '{') depth++; else if (text[i] === '}' && depth) depth--; else if (text[i] === ',' && !depth) cuts.push(i);
+    }
+    const letters = text[1] === '-' || text.includes('=') ? 0 : /^-([A-Za-z0-9]{1,8})/.exec(text)[1].length;
+    for (let i = 2; i <= letters + 1; i++) { values.add(text.slice(i)); if (cuts.length && cuts[0] > i) values.add(text.slice(i, cuts[0])); }
+    const starts = (from, to, last) => {
+      const part = text.slice(from, to);
+      if (GLUED_NAME_RE.test(part)) for (const m of part.matchAll(GLUED_START_RE)) if (from + m.index > 1) values.add(text.slice(from + m.index, last));
+    };
+    let from = 0;
+    for (const cut of cuts) { starts(Math.max(from, cut - PATH_LONGEST), cut, cut); from = cut + 1; }
+    starts(Math.max(0, end - PATH_LONGEST), end);
+    // A brace list can be longer than the path it stands for.
+    const brace = end > PATH_LONGEST ? text.indexOf('{') : -1;
+    if (brace > 1) for (const k of [brace, Math.max(2, text.slice(0, brace).search(/[^\s,=]*$/))]) values.add(text.slice(k));
+    for (const v of values) if (v) out.push({ ...w, text: v, typed: text });
   }
   return out;
 }

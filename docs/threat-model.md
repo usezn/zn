@@ -106,7 +106,9 @@ that starts with `$OLDPWD`, `~-`, a cut of `$PWD` such as `${PWD%/*}`, or a vari
 that the same command sets; a link or a folder that the same command makes or copies,
 and a link that leads to a folder that is not there until the command makes it; the
 patterns `.?` and `.*` where the shell lets them match `..` (sh, and bash before 5.2);
-and what a script writes.
+a `cd` that a loop or a function repeats, and a folder taken from the folder stack
+(`dirs`); a link to these settings that is joined to an option after a comma or after
+more than eight letters; and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,
