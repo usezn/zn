@@ -45,10 +45,10 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "8a9633b7497f15c03322d53536e6fe2afd0497e1622e9bad2fe30c2a330a047d",
-    "lib/hooks/policy-paths.js": "6f90272ab9cb57fa44f01e4ae264454be8c3a07531f94bcba17e7e4fcdf25ba2",
-    "lib/hooks/policy-shell.js": "fff384d2f4df08a903919bdd379ac2726c84b85a400619b055a3ed56f437c7ea",
-    "lib/hooks/policy-commands.js": "dd4a186874dfef1ee0cc7beac38a69f0d5f09cb66c3d7ad121837d87c1a8f70a",
+    "lib/hooks/policy.js": "3c95b7dddf25c6d2ae0d7344a1396e7e2140d4e6be9e709280e4110827a3892f",
+    "lib/hooks/policy-paths.js": "9f80222c1c1e15f0910ee5fa1f8296aab326090dd51626f47be4d745c406c5db",
+    "lib/hooks/policy-shell.js": "f07ffefeace77485cf165b72e668add19360397cc662797c487d01ad742a54ea",
+    "lib/hooks/policy-commands.js": "e132da9a8a55a6babd376fa42e1f734c64d416ec47d236b78fcf7b6e7699729a",
     "lib/hooks/find-reach.js": "506f71a9f2d32b70ccb1a63fab5ceea6abcd6c415fcc1cbd49197746fc86e3aa",
     "lib/hooks/level-readings.js": "2e8c7afe53becd09913d1149747d9fd9ffa31086522b70cec6dbff235f054328",
     "lib/win-path.js": "375fb24b39f0be7a84e11caab684e8c5b097fe26673d1f091c8a4c18d1a07d74",

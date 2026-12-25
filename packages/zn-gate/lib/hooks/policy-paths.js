@@ -443,6 +443,18 @@ function homeRelClass(rel, fold) {
   return null;
 }
 
+let namesOfRules = null;
+/* The names (lower case) of folders and files that some rule knows: the words of the rules, and the parts of the protected paths of this call. */
+function ruleNames(opts) {
+  if (!namesOfRules) {
+    const words = [...AGENT_CONFIG_RES, ...CREDENTIAL_RES, ...HOME_PLUGIN_RES].map(([re]) => re.source).concat(GNUPG_DIR_RE.source, WSL_AGENT_DIR_RE.source);
+    namesOfRules = words.flatMap((x) => x.toLowerCase().replace(/\\(?=[^a-z0-9])/g, '').match(/[a-z0-9_.-]+\??/g) || []).flatMap((x) => (x.endsWith('?') ? [x.slice(0, -1), x.slice(0, -2)] : [x])).filter(Boolean);
+  }
+  const { creds, agent, znHome } = contextOf(opts);
+  const paths = [znHome || '', ...creds.files, ...creds.dirs, ...agent.dirs, ...agent.roots, ...agent.files, ...(agent.plugins || []), ...(agent.state || [])];
+  return new Set(namesOfRules.concat(paths.flatMap((p) => slash(String(p)).toLowerCase().split('/')).filter(Boolean)));
+}
+
 /* A write target zn cannot place on disk that may still name ~/.zn or an agent's plugins: a prefix that is a variable
    the environment does not set, a command substitution or another user's ~name (each may be a home folder), or a
    relative path after a cd (into the home folder, or to a place zn cannot follow). Returns the class or null. */
@@ -695,12 +707,18 @@ function namesOnDisk(pattern, base, budget, foldersOnly = false) {
     for (const d of found) {
       if (leadsFar(d.path) !== null) continue; // on another computer: not looked up
       let entries;
-      try { entries = fs.readdirSync(d.path, { withFileTypes: true }); } catch (_) { continue; }
-      if (overBudget(budget, 1 + entries.length)) break;
+      // new/.. with a folder new that the command makes: it is not there yet, and what is above it is found by the text.
+      let dir = d.path;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) {
+        dir = path.resolve(dir);
+        if (dir === d.path || leadsFar(dir) !== null) continue;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
+      }
+      if (overBudget(budget, 1 + (entries.length >> 6))) break; // one look at the disk, however many names
       for (const e of entries) {
         if ((e.name[0] === '.' && seg[0] !== '.') || !re.test(keyOf(e.name))) continue;
         if ((foldersOnly || i < segs.length - 1) && !e.isDirectory() && !e.isSymbolicLink()) continue;
-        const at = joinTyped(d.path, e.name);
+        const at = joinTyped(dir, e.name);
         if (foldersOnly && i === segs.length - 1 && e.isSymbolicLink() && !mayBeFolder(at)) continue;
         next.push({ path: at, link: e.isSymbolicLink() });
       }
@@ -1790,7 +1808,7 @@ const SHELL_PATCH_WRITES_RE = /^\*\*\* (?:(?:Add|Update) File|Move to): (.+)$/gm
     GPG_AGENT_WORD_RE, GPG_AGENT_HIDDEN_INPUT_RE, GPG_AGENT_RUN_OPTION_RE, GPG_AGENT_SAFE_CONTROL,
     GPG_AGENT_HIDDEN_INPUT_MESSAGE, ENV_REF_RE, keyOf, expandEnv, contextOf, withContext, homeRelClass, protectedElsewhere,
     CD_READ_KINDS, ZN_STATE_NAME_RE, CRED_HOME_DIRS, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings, bothReadings,
-    UNRESOLVED_MESSAGE, resolvedOf, resolvedOrDeny, joinTyped, inFolder, linkedAfterCd, settingsLinksNamed, namesOnDisk, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, GLOB_RE, expandBraces, braceWords,
+    UNRESOLVED_MESSAGE, resolvedOf, resolvedOrDeny, joinTyped, inFolder, linkedAfterCd, settingsLinksNamed, namesOnDisk, ruleNames, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, GLOB_RE, expandBraces, braceWords,
     braceShellWords, globClassEnd, globClassSource, globRegExp, GLOB_WORK_MAX, globClass, globOnDisk, classifyWord,
     classifyWordOnce, namesDotenv,
     overBudget, NOT_A_FILE, readHead, credentialDenial, agentConfigDenial, loaderEnvWriteDenial,

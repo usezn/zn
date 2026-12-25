@@ -242,16 +242,34 @@ test('a write in a folder that zn cannot know is refused when a link with that n
   for (const c of ['cd "$D"; echo x > ../notes', 'cd "$D"; echo x > out.txt', 'cd "$(echo in)" && npm test > ../out.txt', 'cd "$D"; cat ../plain']) assert.equal(policy.bashDenial(c, o), null, c);
 });
 
-test('many folders of one command: the ones that are not there are left out, the ones it makes are not', { skip }, (t) => {
+test('many folders of one command are all followed, whatever program makes them, and everyday commands still run', { skip }, (t) => {
   const o = tree(t);
   fs.mkdirSync(o.at('proj', 'in'));
   fs.writeFileSync(o.at('other', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
   fs.symlinkSync('../other/.env', o.at('proj', 'plain'));
   const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
   assert.equal(policy.bashDenial('mkdir ' + names.join(' ') + '; ' + names.map((n) => 'cd ' + n + '; npm i; cd ..; ').join('') + 'cat package.json', o), null);
+  for (const n of names) fs.mkdirSync(o.at('proj', n));
+  for (const join of ['; ', ' && ']) {
+    for (const step of [(n) => ['cd ' + n, 'npm test', 'cd ..'], (n) => ['cd ../proj/' + n, 'npm i', 'cd ..'], (n) => ['pushd ' + n, 'npm i', 'popd']]) {
+      const c = names.flatMap(step).concat('cat package.json').join(join);
+      assert.equal(policy.bashDenial(c, o), null, c);
+    }
+  }
   const failed = Array.from({ length: 8 }, (_, i) => 'cd no' + i + '; ').join('');
+  for (const make of ['git init -q new', 'python3 make.py', './make.sh', 'make', '$M new', 'xargs mkdir < names']) assert.equal(typeof policy.bashDenial(failed + make + '; cd new; cat ../plain', o), 'string', make);
   assert.equal(typeof policy.bashDenial(failed + 'mkdir new; cd new; cat ../plain', o), 'string');
   assert.equal(typeof policy.bashDenial(failed + 'git clone https://example.com/x.git; cd x; cat ../plain', o), 'string');
+});
+
+test('cd with a pattern that many folders match, or with a very long brace list', { skip }, (t) => {
+  const o = tree(t);
+  for (let i = 40; i >= 0; i--) fs.mkdirSync(o.at('proj', 'p' + String(i).padStart(2, '0')));
+  fs.writeFileSync(o.at('other', '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  fs.symlinkSync('../../other/.env', o.at('proj', 'p00', 'inner'));
+  assert.equal(typeof policy.bashDenial('cd p*; cat inner', o), 'string');
+  assert.equal(typeof policy.bashDenial('cd {p00' + ','.repeat(70) + '}; cat inner', o), 'string');
+  assert.equal(policy.bashDenial('cd p*; npm test', o), null);
 });
 
 test('a folder under two names is searched once', { skip }, async (t) => {

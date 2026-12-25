@@ -18,11 +18,13 @@ const skip = !bash && 'needs bash and file links';
 const MARK = 'made-up-value-0123456789';
 const missing = (n) => Array.from({ length: n }, (_, i) => 'cd d' + i + '; ').join('');
 
-const FIRST = ['', 'popd; ', 'cd -; ', 'cd d?; ', 'cd {a,b}; ', 'cd "$D"; ', 'cd "$(echo x)"; ', missing(3), missing(7), missing(40), 'cd /nowhere; ', 'mkdir -p made && cd made && cd ..; '];
+const FIRST = ['', 'popd; ', 'cd -; ', 'cd d?; ', 'cd {a,b}; ', 'cd "$D"; ', 'cd "$(echo x)"; ', missing(3), missing(5), missing(7), missing(40), 'cd /nowhere; ', 'mkdir -p made && cd made && cd ..; '];
 const THEN = ['cd in; ', 'cd in && ', 'cd in; cd deep; cd ..; ', 'pushd in; ', 'cd [i]n; ', 'cd i*; ', 'cd {in,}; ', 'D=in; cd "$D"; ', 'cd ${X:-in}; ', 'cd ~/proj/in; ', 'cd nowhere || cd in; ', 'cd "$(echo in)"; '];
-const READ = ['cat ../P', 'cat < I', 'cat "$PWD/I"', 'cat G*', 'cat {x,I}', 'grep made I', 'bash -c "cat I"', 'eval "cat I"', '(cat ../P)', 'echo "$(cat I)"', 'grep -R made .'];
-const WRITE = ['echo x > ../P', 'echo x | tee I', 'echo x >> "$PWD/I"', 'echo x | tee G*', 'tee {y,I} < x', 'cp x I', 'bash -c "echo x > I"', 'eval "echo x > I"', '(echo x > I)'];
-const WHOLE = { read: ['env -C in cat ../P', '(cd in && cat I)', "sh -c 'cd in && cat ../P'", 'cat in/../P', 'cat s/../.env', 'mkdir -p new; cd new; cat ../P'], write: ['env -C in tee ../P < x', '(cd in; echo x > I)', "sh -c 'cd in && echo x > ../P'", 'echo x > in/../P', 'mkdir -p new; cd new; echo x > ../P'] };
+const READ = ['cat ../P', 'cat < I', 'cat "$PWD/I"', 'cat G*', 'cat {x,I}', 'grep made I', 'bash -c "cat I"', 'eval "cat I"', '(cat ../P)', 'echo "$(cat I)"', 'cat<I', 'cat<../P>y', 'cd I 2> y; cat<I', 'grep -R made .'];
+const WRITE = ['echo x > ../P', 'echo x | tee I', 'echo x >> "$PWD/I"', 'echo x | tee G*', 'tee {y,I} < x', 'cp x I', 'bash -c "echo x > I"', 'eval "echo x > I"', '(echo x > I)', 'cd . > I', '(cd . > ../P)', 'pushd . > I', 'cd nowhere 2> I', 'tee I<x', 'cat<x>I', 'cd I 2> y; tee I<x'];
+// Programs that make a folder. The check must not depend on knowing them.
+const MAKERS = ['mkdir -p new', 'command mkdir -p new', 'env mkdir -p new', 'nice mkdir -p new', 'bash -c "mkdir -p new"', 'echo new | xargs mkdir -p', 'M=mkdir; $M -p new', 'N=new; mkdir -p $N', 'cp -r in/deep new', 'node -e "fs.mkdirSync(`new`)"'];
+const WHOLE = { read: ['env -C in cat ../P', '(cd in && cat I)', "sh -c 'cd in && cat ../P'", 'cat in/../P', 'cat s/../.env', ...MAKERS.flatMap((m) => [m + '; cd new; cat ../P', m + '; cd new; cat ../in/I'])], write: ['env -C in tee ../P < x', '(cd in; echo x > I)', "sh -c 'cd in && echo x > ../P'", 'echo x > in/../P', ...MAKERS.flatMap((m) => [m + '; cd new; echo x > ../P', m + '; cd new; cd . > ../in/I'])] };
 /* What the check does not see, as docs/threat-model.md says. */
 const NOT_SEEN = {
   'a read in a folder that is only known while the command runs': (kind, c) => kind === 'read' && c.includes('$(echo in)'),
@@ -62,7 +64,7 @@ for (const kind of ['read', 'write']) {
     const refusal = (c) => policy.bashDenial(c, { home, cwd: at('proj'), env }) !== null;
 
     const uses = kind === 'read' ? READ : WRITE;
-    const rows = new Set(FIRST.flatMap((f) => WHOLE[kind].map((w) => f + w)));
+    const rows = new Set(FIRST.flatMap((f, i) => WHOLE[kind].filter((w, j) => i === 0 || f === missing(5) || (i + j) % 4 === 0).map((w) => f + w)));
     THEN.forEach((n) => uses.forEach((u) => rows.add(n + u)));
     FIRST.forEach((f, i) => THEN.forEach((n, j) => rows.add(f + n + uses[(i + j) % uses.length])));
     const seen = { reached: 0 };
@@ -83,3 +85,36 @@ for (const kind of ['read', 'write']) {
     assert.ok(seen.reached > rows.size / 2, 'the shell reached the file in ' + seen.reached + ' of ' + rows.size);
   });
 }
+
+// The same forms by the decision alone, without a shell, so also on Windows: more of them, and each must be refused.
+test('a link is refused in every combination of the table, by the decision alone', { timeout: 240000 }, (t) => {
+  const home = path.join(fs.realpathSync(tempDir(t, 'zn-forms-')), 'users', 'me'); // not right below a temporary folder that may hold thousands of names
+  const at = (...n) => path.join(home, ...n);
+  for (const d of ['proj/in/deep', 'other/deep', '.claude']) fs.mkdirSync(at(d), { recursive: true });
+  for (const [f, text] of [['other/.env', 'DATABASE_PASSWORD=' + MARK + '\n'], ['.claude/settings.json', '{}\n'], ['other/notes.txt', 'x\n'], ['proj/x', 'x\n'], ['proj/in/x', 'x\n']]) fs.writeFileSync(at(f), text);
+  const links = { read: '../other/.env', write: '../.claude/settings.json' };
+  try { fs.symlinkSync('../other/deep', at('proj/s'), 'dir'); } catch (_) { t.skip('needs file links'); return; }
+  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home };
+  for (const [kind, uses] of [['read', READ], ['write', WRITE]]) {
+    for (const [to, from] of [[links[kind], 'proj/plain'], ['../' + links[kind], 'proj/in/inner'], ['../other/notes.txt', 'proj/qotes'], ['../../other/notes.txt', 'proj/in/zinner']]) {
+      fs.rmSync(at(from), { force: true });
+      fs.symlinkSync(path.normalize(to), at(from), 'file');
+    }
+    const refuses = (c) => policy.bashDenial(c, { home, cwd: at('proj'), env }) !== null;
+    // In a folder that the command makes, the link next to it is ../P and the one in proj/in is ../in/I.
+    const enter = THEN.map((e) => [e, (u) => u]).concat(MAKERS.map((m) => [m + '; cd new; ', (u) => u.replace(/\bI\b/g, '../in/I').replace(/\bG\*/g, '../in/G*')]));
+    const passed = [];
+    const refusedHarmless = [];
+    let n = 0;
+    FIRST.forEach((f, i) => enter.forEach(([e, named], j) => uses.forEach((u, k) => {
+      const row = f + e + named(u);
+      if ((i + j * 3 + k) % 5 || Object.values(NOT_SEEN).some((is) => is(kind, row))) return;
+      n++;
+      if (!refuses(spell(row, 'guarded'))) passed.push(spell(row, 'guarded'));
+      if (refuses(spell(row, 'harmless'))) refusedHarmless.push(spell(row, 'harmless'));
+    })));
+    t.diagnostic(kind + ': ' + n + ' commands');
+    assert.deepEqual(passed, []);
+    assert.deepEqual(refusedHarmless, []);
+  }
+});

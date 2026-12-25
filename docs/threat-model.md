@@ -99,9 +99,10 @@ command (a path built inside a script, in inline code such as
 not seen. For these files and folders, paths are checked after `~`, variables and symlinks are resolved,
 and globs and brace lists are checked against the files that exist now and
 against the names they could match. A name after a `cd` is checked in every folder
-the command can be in, also when the `cd` fails. When the folder is only known while the
-command runs (`cd "$(...)"`), zn looks for a link with that name in the project, in the
-home folder and in the folders the command names; a link anywhere else is not seen.
+the command can be in, also when the `cd` fails. Still not seen: a write whose folder or
+file name the command only works out while it runs (such as `cd "$DIR"` or
+`> "$FILE"`), when the link is not in the project, in your home folder or in a folder
+that the command names; and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,

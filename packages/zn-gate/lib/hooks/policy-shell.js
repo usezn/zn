@@ -388,6 +388,25 @@ function gluedRedirect(raw) {
   }
   return null;
 }
+/**
+ * `cat<file`: the text before the first `<` of a raw word that is neither quoted nor escaped, and the file after it; null when there is none, when
+ * only a descriptor stands before it, or when it starts a here-document, a here-string, a `<(...)` or a `<>`. `out`: the file that `cat<file>out` writes.
+ */
+function gluedInput(raw) {
+  let quote = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (quote === '"') { if (ch === '"') quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch !== '<') continue;
+    const before = raw.slice(0, i);
+    const file = raw.slice(i + 1);
+    return !file || /^[<(>&]/.test(file) || REDIRECT_FD_PREFIX_RE.test(before) ? null : { before, file: file.split(/[<>]/)[0], out: (/>[>|]?([^<>&|].*)$/.exec(file) || [])[1] };
+  }
+  return null;
+}
 // The text of a piece of a raw word, quotes removed the way the scanner removes them.
 function dequoteFragment(frag, posix) {
   const w = scanFirstCommand(frag, posix).words;
@@ -1081,7 +1100,7 @@ const BRACE_LAUNCHERS = new Set(['eval', 'iex', 'invoke-expression', 'watch', 'e
   return {
     gpgSecretExportDenial, credentialAfterCd, readDenial, keyFileDenial, writeDenial, mcpPathDenial, writtenByProgram,
     instructionWriteInPatch, scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE,
-    gluedRedirect, dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS,
+    gluedRedirect, gluedInput, dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS,
     DOTENV_RUNNERS, DOTENV_DEFAULT_FILE, DOTENV_CASCADE, cascadeFilesIn, DOTENVX_NO_LOAD_SUBS, DOTENVX_KEYS_SUBS,
     DOTENV_KEYS_FILE, DOTENVX_KNOWN_SUBS, DOTENV_VALUE_OPTIONS, PACKAGE_RUNNERS, PACKAGE_RUNNER_PAIRS,
     PACKAGE_RUNNER_PAIR_HEADS, PACKAGE_RUNNER_FLAGS, PLAIN_NAME_RE, dotenvReadOnlyWord, AGENT_CONFIG_MENTION_RE,

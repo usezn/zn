@@ -17,10 +17,10 @@ module.exports = (function policyCommands(deps) {
     fs, os, path, exists, leadsFar, farPlace, realOf, withLookups, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
     expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf,
     expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings,
-    bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, linkedAfterCd, settingsLinksNamed, namesOnDisk, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
+    bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, joinTyped, linkedAfterCd, settingsLinksNamed, namesOnDisk, ruleNames, forCommand, placesOf, openedPlace, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
     classifyWordOnce, namesDotenv, readDenial, overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial,
     dotenvxGetDenial, dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch,
-    scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE, gluedRedirect,
+    scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE, gluedRedirect, gluedInput,
     dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS, DOTENV_RUNNERS,
     DOTENV_DEFAULT_FILE, DOTENV_CASCADE, cascadeFilesIn, DOTENVX_NO_LOAD_SUBS, DOTENVX_KEYS_SUBS, DOTENV_KEYS_FILE,
     DOTENVX_KNOWN_SUBS, DOTENV_VALUE_OPTIONS, PACKAGE_RUNNERS, PACKAGE_RUNNER_PAIRS, PACKAGE_RUNNER_PAIR_HEADS,
@@ -66,6 +66,15 @@ function wordsAfterCd(readings) {
     }
   }
   return keys;
+}
+/* The folder that each cd of one reading names, as seq + text keys: its first word that is not an option. */
+function cdTargets(words) {
+  const out = new Map();
+  for (const w of words) {
+    if (w.redirectTarget || out.has(w.seq) || !CD_CMDS.has(bareHead(w.head).toLowerCase()) || /^(?:-.+|\/d|)$/i.test(w.text) || CD_CMDS.has(bareHead(w.text).toLowerCase())) continue;
+    out.set(w.seq, w.seq + ':' + w.text);
+  }
+  return [...out.values()];
 }
 let cdReadCmds = null;
 /* Whether a word is a file operand of a command that reads it, and stands after a cd: only those are the file of the folder the cd
@@ -117,6 +126,14 @@ function allWords(cmd, posix = false) {
         t = dequoteFragment(targetRaw, posix);
         // `cat ~/.ssh/id_rsa>x` reads the file before it writes x: the part before the operator is checked as a word.
         if (gluedOp) out.push({ text: dequoteFragment(prefixRaw, posix), redirectTarget: afterOp, head, seq: guard, sub, gitArgs, git: gi >= 0 });
+      }
+      // cat<file and tee x<file: the word before the operator and the file after it are words of their own too.
+      const from = gluedInput(glued ? prefixRaw : rwAt >= 0 ? '' : raw);
+      if (from) {
+        const at = { redirectTarget: false, head: k === 0 ? commandName([{ text: dequoteFragment(from.before, posix) }]) : head, seq: guard, sub, gitArgs, git: gi >= 0 };
+        if (k > 0) out.push({ ...at, text: dequoteFragment(from.before, posix), redirectTarget: afterOp });
+        out.push({ ...at, text: dequoteFragment(from.file, posix) });
+        if (from.out) out.push({ ...at, text: dequoteFragment(from.out, posix), redirectTarget: true });
       }
       // Input redirections: <file, 0<file, <>file (read and write), {fd}<file.
       t = t.replace(/^(?:[0-9]*|\*)(?:>\||>>?)/, '').replace(/^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<>?/, '');
@@ -1777,11 +1794,8 @@ function bashDenialText(cmd, opts = {}) {
     if (entered.moved) {
       const here = path.resolve(opts.cwd || process.cwd());
       let dirs = entered.dirs.filter((d) => path.resolve(d) !== here);
-      if (dirs.length > 20) {
-        const made = madeByCommand(readings);
-        dirs = dirs.filter((d) => leadsFar(d) !== null || exists(d) || made(d));
-      }
-      if (dirs.length > 20) return TOO_MANY_MESSAGE;
+      if (dirs.length > CD_BASES_MAX) dirs = oneOfEach(dirs, readings, opts);
+      if (dirs.length > CD_BASES_FULL / 2) return TOO_MANY_MESSAGE;
       for (const cwd of dirs) {
         for (const code of codes) {
           if (overBudget(opts.budget, 5)) return TOO_SLOW_MESSAGE;
@@ -1937,14 +1951,16 @@ function bashDenialText(cmd, opts = {}) {
   const cdCredential = new Map();
   // The words that stand after a cd of the command (a name before it is judged where it stands, not in the folder the cd leads to).
   const afterCdKeys = wordsAfterCd(readings);
-  // The target of a cd is entered, not read; a word of the text inside $( ) counts as one when the text has it only there.
+  // The folder a cd names is entered, not read; a word of the text inside $( ) counts as one when the text has it only there. The file of a
+  // redirection on a cd (cd . > x) is used like any other.
   const isCd = (w) => CD_CMDS.has(bareHead(w.head).toLowerCase());
-  const timesOf = (list) => { const n = new Map(); for (const w of list) n.set(w.text, (n.get(w.text) || 0) + 1); return n; };
-  let times = null;
+  const timesOf = (list) => { const n = new Map(); for (const t of list) n.set(t, (n.get(t) || 0) + 1); return n; };
+  let entered = null;
   const onlyEntered = (w) => {
-    if (w.head !== '') return isCd(w);
-    times = times || { cd: timesOf(readings[0].filter(isCd)), text: timesOf(readings[readings.length - 1]) };
-    return (times.cd.get(w.text) || 0) >= (times.text.get(w.text) || 1);
+    if (w.redirectTarget || (w.head !== '' && !isCd(w))) return false;
+    entered = entered || { all: new Set(readings.flatMap(cdTargets)), cd: timesOf(cdTargets(readings[0]).map((k) => k.slice(k.indexOf(':') + 1))), text: timesOf(readings[readings.length - 1].map((x) => x.text)) };
+    if (w.head !== '') return entered.all.has(w.seq + ':' + w.text);
+    return (entered.cd.get(w.text) || 0) >= (entered.text.get(w.text) || 1);
   };
   // A word with * ? or [ can match a secret file; the message names a literal file when the command has one too.
   // The command is refused either way, so after a glob only a few more words are resolved on disk to find that file.
@@ -2016,8 +2032,8 @@ function bashDenialText(cmd, opts = {}) {
       classified.set(seenAs, classifyWordOnce(text, view));
     }
     let c = classified.get(seenAs);
-    // A cd's own target is not written to (where the cd leads is followed by cdBasesOf).
-    if ((writing || w.redirectTarget) && !CD_CMDS.has(bareHead(w.head).toLowerCase()) &&
+    // The folder a cd names is not written to (where the cd leads is followed by cdBasesOf).
+    if ((w.redirectTarget || (writing && !CD_CMDS.has(bareHead(w.head).toLowerCase()))) &&
         (!c || (c.kind !== 'zn_state' && c.kind !== 'agent_config'))) {
       if (!elsewhereProt.has(text)) {
         if (overBudget(opts.budget, (opts.cdBases && opts.cdBases.dirs.length) || 1)) return TOO_SLOW_MESSAGE;
@@ -2059,7 +2075,7 @@ function bashDenialText(cmd, opts = {}) {
       // Segments that are just "." name the same place (.agents/. is the folder itself).
       const t = slash(text).replace(/(?:\/\.)+(?=\/|$)/g, '');
       if ((writing && (AGENT_CONFIG_MENTION_RE.test(t) || agentsDirRisky(t, w))) ||
-          ((writing || w.redirectTarget) && (mentionsAgents || makesLink) && MID_DOTDOT_RE.test(t))) {
+          ((writing || w.redirectTarget) && (mentionsAgents || makesLink) && MID_DOTDOT_RE.test(typed ? slash(w.text) : t))) { // ".." as written, not as zn joined it
         return AGENTS_PROTECTED;
       }
       continue;
@@ -3197,42 +3213,36 @@ function gitObjectDenial(text, opts) {
 const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
 // Interpreters and shells whose code argument can name a file inside quotes or brackets.
 const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
-const CD_BASES_MAX = 16; // above it, the places that are not on disk are left out
-const CD_BASES_FULL = 64; // above it, the command is refused
-// Programs that make a folder with a name of the command, and programs that make folders whose names the command does not give.
-const FOLDER_MAKERS = new Set(['mkdir', 'md', 'new-item', 'ni', 'install', 'cp', 'copy', 'copy-item', 'xcopy', 'robocopy', 'mv', 'move', 'move-item', 'ren', 'rename-item', 'rsync', 'ln', 'mklink']);
-const TREE_MAKERS = new Set(['tar', 'bsdtar', 'unzip', '7z', '7za', 'expand-archive', 'npx', 'bunx']);
-const TREE_MAKER_SUBS = { git: /^(?:clone|worktree|checkout|switch|submodule|stash|merge|pull|reset|restore)$/, gh: /^repo$/, hg: /^clone$/, svn: /^(?:checkout|co)$/,
-  npm: /^(?:create|init|exec)$/, pnpm: /^(?:create|init|dlx)$/, yarn: /^(?:create|init|dlx)$/, cargo: /^(?:new|init)$/ };
+const CD_BASES_MAX = 16; // above it, folders that are not on disk and lead to the same places are taken as one (oneOfEach)
+const CD_BASES_FULL = 128; // above it, the command is refused
+/* The folders that cd PATTERN can enter: a shell enters the only one, or the first one in its own order (by bytes or by the language), or none. */
+function firstNames(names) {
+  if (names.length <= CD_BASES_MAX) return names;
+  return [...new Set([...names].sort().slice(0, CD_BASES_MAX / 2).concat([...names].sort((a, b) => a.localeCompare(b)).slice(0, CD_BASES_MAX / 2)))];
+}
 
-/* Whether a folder that is not on disk can be there when a cd of the command reaches it: the command makes it. */
-function madeByCommand(readings) {
-  const names = new Map(); // a name -> the commands (their numbers) that give it
-  const inside = new Set(); // "a/b": the command gives b as a folder in a
-  for (const w of readings.flat()) {
-    const prog = programName(bareHead(w.head)).toLowerCase();
-    if (TREE_MAKERS.has(prog) || (Object.hasOwn(TREE_MAKER_SUBS, prog) && TREE_MAKER_SUBS[prog].test(w.text))) return () => true;
-    if (!FOLDER_MAKERS.has(prog)) continue;
-    let above = null;
-    for (const n of keyOf(w.text).split(/[\\/"',]+/)) {
-      if (!n) continue;
-      if (!names.has(n)) names.set(n, new Set());
-      names.get(n).add(w.seq);
-      if (above !== null) inside.add(above + '/' + n);
-      above = n;
+/* One folder of each group of folders that are not on disk and from which every name of the command leads to the same place: the same folder on
+   disk above them, and as many missing names below it. What a missing folder is called counts only when a rule knows the name (.claude,
+   hooks). No folder is left out without another that stands for it, so it does not matter which program of the command makes it. */
+function oneOfEach(dirs, readings, opts) {
+  const ups = readings.reduce((most, words) => Math.max(most, words.reduce((n, w) => n + (String(w.text).split('..').length - 1), 0)), 0);
+  const known = ruleNames(opts);
+  const out = new Map();
+  for (const d of dirs) {
+    let key = d;
+    if (leadsFar(d) === null && !exists(d)) {
+      const names = [];
+      let on = d;
+      for (; !exists(on) && path.dirname(on) !== on; on = path.dirname(on)) {
+        const n = keyOf(path.basename(on));
+        names.unshift(n[0] === '.' || known.has(n.toLowerCase()) ? n : '');
+      }
+      // Below more missing folders than the command has "..", no name comes back to the disk.
+      key = on + '\0' + (names.some(Boolean) ? names.join('/') : Math.min(names.length, ups + 1));
     }
+    if (!out.has(key)) out.set(key, d);
   }
-  // mkdir a b makes b next to a, not in it.
-  const canHold = (a, b) => inside.has(a + '/' + b) || new Set([...names.get(a), ...names.get(b)]).size > 1;
-  return (dir) => {
-    let below = null;
-    for (let d = dir; !exists(d); d = path.dirname(d)) {
-      const n = keyOf(path.basename(d));
-      if (!names.has(n) || (below !== null && !canHold(n, below))) return false;
-      below = n;
-    }
-    return true;
-  };
+  return [...out.values()];
 }
 
 /* On Windows the `$` of a share name is part of the name, not a variable: the drive share of this machine (\\localhost\c$\...,
@@ -3266,7 +3276,6 @@ function cdBasesOf(readings, opts, own = false) {
   let moved = false;
   let agentsDir = false;
   let full = false;
-  let made = null;
   for (const words of readings) {
     if (full) break;
     let bases = [cwd];
@@ -3325,7 +3334,9 @@ function cdBasesOf(readings, opts, own = false) {
       let named = null;
       if (/[*?[{]/.test(dollarless)) {
         unknown = true;
-        named = (expandBraces(expandedTarget) || []).filter(Boolean).flatMap((x) => (/[*?[]/.test(x) ? bases.flatMap((b) => namesOnDisk(winSpelled(x).text, b, opts.budget, true).slice(0, CD_BASES_MAX).map((n) => n.path)) : [x]));
+        const lists = expandBraces(expandedTarget);
+        if (!lists) { full = true; break; }
+        named = lists.filter(Boolean).flatMap((x) => (/[*?[]/.test(x) ? bases.flatMap((b) => firstNames(namesOnDisk(winSpelled(x).text, b, opts.budget, true).map((n) => n.path))) : [x]));
       }
       // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
       const spelledTarget = winSpelled(expandedTarget);
@@ -3350,8 +3361,7 @@ function cdBasesOf(readings, opts, own = false) {
       }
       if (next.size > CD_BASES_MAX) {
         if (overBudget(opts.budget, next.size)) { full = true; break; }
-        made = made || madeByCommand(readings);
-        next = new Set([...next].filter((d) => d === cwd || d === home || leadsFar(d) !== null || exists(d) || made(d)));
+        next = new Set(oneOfEach(next, readings, opts));
       }
       if (next.size > CD_BASES_FULL) { full = true; break; }
       before = bases;
@@ -3362,7 +3372,7 @@ function cdBasesOf(readings, opts, own = false) {
   let dirs = [...all];
   if (dirs.length > CD_BASES_MAX && !full) {
     if (overBudget(opts.budget, dirs.length)) full = true;
-    else { made = made || madeByCommand(readings); dirs = dirs.filter((d) => d === cwd || leadsFar(d) !== null || exists(d) || made(d)); }
+    else dirs = oneOfEach(dirs, readings, opts);
   }
   return { dirs, unknown: unknown || full, moved, agentsDir, full };
 }
