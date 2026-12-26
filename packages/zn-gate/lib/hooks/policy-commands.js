@@ -2005,12 +2005,14 @@ function bashDenialText(cmd, opts = {}) {
   }
   opts.envFileValues = envFileValues;
   opts.dotenvxGetWords = dotenvxGetWords;
-  if (/\$\(|`/.test(text) || words.some((w) => CODE_CMDS_RE.test(bareHead(w.head))) || readings.some(codeBehindProgram) ||
+  for (const w of [...words]) for (const t of programTextFiles(w)) words.push({ text: t, redirectTarget: false, head: '', seq: 0 });
+  const runsCode = words.some((w) => CODE_CMDS_RE.test(bareHead(w.head).toLowerCase())) || readings.some((r) => codeBehindProgram(r, FED_RE.test(text)));
+  if (/\$\(|`/.test(text) || runsCode ||
       (/\.env/i.test(text) && words.some((w) => w.head !== '' && !envFileValues.has(w) && !dotenvReadOnlyWord(w, codes.size > 0)))) {
     const split = [];
     // A plain word already judged read-only on its own (cat .env, source .env, --env-file=.env) is not judged again here: one split
     // token per such word is set aside. A name that also appears in program text (node -e "...'.env'...") is still split and judged.
-    const SPLIT_RE = /[\s'"`$(){};|&<>=,]+/;
+    const SPLIT_RE = /[\s'"`$(){};|&<>=,]+/; // CODE_WORD_RE is the other side of it
     // Only the first reading is counted (the others repeat the same words), and nothing is set aside when a name printed by one
     // program can reach another (a pipe, $( ), xargs, find -exec, read, a loop): echo .env | xargs cp x {} writes .env.
     const accounted = new Map();
@@ -2026,17 +2028,31 @@ function bashDenialText(cmd, opts = {}) {
     }
     // A cd is one of the words set aside, so what stands after it is noted here: cd out && node -e "readFileSync('x')" opens out/x.
     let afterCd = false;
-    for (const t of text.split(SPLIT_RE)) {
-      if (!t) continue;
-      const stands = afterCd;
-      if (/^(?:-C|--chdir|popd|pop-location)$/i.test(t) || CD_CMDS.has(t.toLowerCase())) afterCd = true;
-      const n = accounted.get(t);
-      if (n) { accounted.set(t, n - 1); continue; }
-      split.push({ text: t, redirectTarget: false, head: '', seq: 0, afterCd: stands });
-      // The backslash of an escaped quote stays on the name before it: python3 -c "open(\".env\")" leaves .env\ here.
-      const bare = t.replace(/\\+$/, '');
-      if (bare && bare !== t) split.push({ text: bare, redirectTarget: false, head: '', seq: 0, afterCd: stands });
-    }
+    const judge = (t, stands) => split.push({ text: t, redirectTarget: false, head: '', seq: 0, afterCd: stands });
+    const readCode = (code, first) => {
+      const tokens = [...code.matchAll(CODE_WORD_RE)];
+      const namesHome = CODE_HOME_RE.test(code);
+      for (let k = 0; k < tokens.length; k++) {
+        const t = tokens[k][0];
+        const stands = afterCd;
+        if (first && (/^(?:-C|--chdir|popd|pop-location)$/i.test(t) || CD_CMDS.has(t.toLowerCase()))) afterCd = true;
+        if (!first && /[*?[\]]/.test(t)) continue;
+        const n = first && accounted.get(t);
+        if (n) { accounted.set(t, n - 1); continue; }
+        judge(t, stands);
+        // The backslash of an escaped quote stays on the name before it: python3 -c "open(\".env\")" leaves .env\ here.
+        const bare = t.replace(/\\+$/, '');
+        if (bare && bare !== t && !/[*?[\]]/.test(bare)) judge(bare, stands); // '\(.*[^/]\)' is a regular expression
+        // The code writes the home folder apart: homedir() + '/.aws/credentials', join(homedir(), '.aws', 'credentials').
+        for (const rest of opts.home ? pathsAfterHome(tokens, k, bare, namesHome, code) : []) judge(opts.home + rest, stands);
+      }
+    };
+    readCode(text, true);
+    // The shell joins quoted pieces that touch ('open(".e''nv")') and undoes escapes: such a word is read as the program gets it.
+    // A * in it is code or a regular expression there, not a pattern of the shell.
+    const joined = new Set();
+    for (const r of runsCode && /['"]{2}|\\/.test(text) ? readings.slice(0, 2) : []) for (const w of r) if (typeof w.text === 'string' && /['"(\s]/.test(w.text)) joined.add(w.text);
+    for (const code of joined) readCode(code, false);
     words.push(...split);
     readings.push(split);
   }
@@ -3405,18 +3421,53 @@ const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-loc
 // Interpreters and shells whose code argument can name a file inside quotes or brackets.
 /* Whether a program of the command starts an interpreter with code in its arguments: env node -e "...", uv run python -c "...". The
    interpreter is then a word and not the command's own name. Without an option that takes code (apt install python) nothing is run. */
-function codeBehindProgram(words) {
-  let seq = null;
+function codeBehindProgram(words, fed) {
+  let seq = null; // the command whose words follow an interpreter
+  let bare = false; // no script after it yet: it reads its code from the input
   for (const w of words) {
-    if (typeof w.text !== 'string' || w.redirectTarget) continue;
-    if (w.head !== '' && w.text !== w.head && CODE_CMDS_RE.test(programName(w.text))) seq = w.seq;
-    else if (seq !== null && w.seq === seq && CODE_OPTION_RE.test(w.text)) return true;
+    if (typeof w.text !== 'string' || w.redirectTarget || w.input) continue;
+    if (bare && w.seq !== seq) return true;
+    if (w.head !== '' && w.text !== w.head && CODE_CMDS_RE.test(programName(w.text))) { seq = w.seq; bare = fed; }
+    else if (seq !== null && w.seq === seq) {
+      if (CODE_OPTION_RE.test(w.text)) return true;
+      if (!w.text.startsWith('-') && w.text !== 'run') bare = false; // deno run -, bun run -
+    }
   }
-  return false;
+  return bare;
 }
+const FED_RE = /(?:^|[^|])\|(?!\|)|<</; // a pipe, a here-document or a here-string
+const CODE_WORD_RE = /[^\s'"`$(){};|&<>=,]+/g;
+/* What code adds to the home folder, from the word at k: the rest of a path as one word, or its parts as up to four words.
+   A folder with another part after it is not judged alone: join(homedir(), '.config', 'app') is not the whole of ~/.config. */
+function pathsAfterHome(tokens, k, word, namesHome, code) {
+  if (/^\/\.[A-Za-z]/.test(word)) return [word];
+  if (/^HOME\/./.test(word)) return [word.slice(4)]; // $HOME/.zn/config.json
+  if (!namesHome || !/^\.[A-Za-z]/.test(word)) return [];
+  const out = [`/${word}`];
+  for (let n = k + 1; n < tokens.length && n < k + 12 && out.length < 4; n++) {
+    const part = tokens[n][0].replace(/\\+$/, '');
+    if (part && part !== '/') out.push(`${out[out.length - 1]}/${part}`);
+  }
+  const end = tokens[k].index + word.length;
+  return /^[\\'"]+\s*[,/]\s*[\\'"]+/.test(code.slice(end, end + 40)) ? out.slice(1) : out;
+}
+/* The files that the program text of awk or sed opens by itself: getline < "file", print > "file", system("cat file"), w file. */
+function programTextFiles(w) {
+  if (typeof w.text !== 'string' || !w.head || w.text.length > 4096) return [];
+  const name = programName(w.head);
+  const out = [];
+  if (/^[gmn]?awk$/.test(name) && /\bgetline\b|\bsystem\s*\(|[|>]\s*["(]/.test(w.text)) {
+    for (const m of w.text.matchAll(/"([^"\n]*)"/g)) out.push(...m[1].split(/[\s'\\]+/));
+  } else if (/^g?sed$/.test(name)) {
+    for (const m of w.text.matchAll(/(?:^|[\s;{}\/\d$])[wWrR]\s+([^\s;}]+)/g)) out.push(m[1]);
+  }
+  return out.filter((t) => /[./]/.test(t) && !/[*?[\]]/.test(t));
+}
+// The home folder, as code names it.
+const CODE_HOME_RE = /homedir|expanduser|Path\.home|Dir\.home|\bHOME\b|USERPROFILE/;
 // -c, -e, -ne, -pe, -lc, --eval, --print, eval, -Command, /c, also with the code glued to it (-c'...', --eval=...).
 const CODE_OPTION_RE = /^(?:-[A-Za-z]*[ceEpr](?![A-Za-z]*$)|-[A-Za-z]{0,5}[ceEpr]$|--(?:eval|print|run|command|execute)(?:=|$)|eval$|-(?:command|encodedcommand)$|\/[ck]$)/;
-const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
+const CODE_CMDS_RE = /^(?:(?:python|pypy|ipython|node|nodejs|ruby|perl|php|lua)[0-9.]*|py|deno|bun|tsx|ts-node(?:-[a-z]+)?|jruby|r|rscript|julia|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
 const CD_BASES_MAX = 16; // above it, folders that are not on disk and lead to the same places are taken as one (oneOfEach)
 const CD_BASES_FULL = 256; // above it, the command is refused
 /* The most ".." a word can have once the shell has expanded it: no end when it has a variable whose value zn does not know, a substitution,

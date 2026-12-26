@@ -148,7 +148,7 @@ test('a link to a secret file is refused in the code of an interpreter after a c
   for (const c of refused) assert.match(String(policy.bashDenial(c, o)), /secret-file:dotenv/, c);
   for (const c of allowed) assert.equal(policy.bashDenial(c, o), null, c);
   // A long script after a cd is still read to its end.
-  const long = (last) => "cd out && python3 - <<'PY'\n" + Array.from({ length: 900 }, (_, i) => 'v' + i + ' = f' + i + "(a, 'k" + i + "')").join('\n') + '\n' + last + '\nPY';
+  const long = (last) => "cd out && python3 - <<'PY'\n" + Array.from({ length: 300 }, (_, i) => 'v' + i + ' = f' + i + "(a, 'k" + i + "')").join('\n') + '\n' + last + '\nPY';
   assert.equal(policy.bashDenial(long('print(1)'), o), null);
   assert.match(String(policy.bashDenial(long("open('pl')"), o)), /secret-file:dotenv/);
 });

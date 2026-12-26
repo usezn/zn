@@ -94,9 +94,19 @@ project, and the locations `CODEX_HOME`, `OPENCODE_CONFIG`,
 `OPENCODE_CONFIG_DIR`, `CLAUDE_CONFIG_DIR` and `XDG_CONFIG_HOME` name). A command that moves,
 removes or enters one of those directories is refused, and so is a write to a
 file in it. This is best effort: a write the hooks cannot read as a word of the
-command (a path built inside a script, in inline code such as
-`python -c "open(...)"`, or with a variable set earlier in the same command) is
-not seen. For these files and folders, paths are checked after `~`, variables and symlinks are resolved,
+command (a path built inside a script, or with a variable set earlier in the
+same command) is not seen.
+
+Code given to an interpreter on the command line is judged by the file names in its text: `python -c`,
+`node -e`, `ruby -e`, `perl -e`, `php -r`, `deno eval`, `bun -e`, `Rscript -e` and the like, also
+when the code comes on standard input or in a here-document, and when another program such as
+`sudo`, `env` or `uv run` starts the interpreter. Not seen: a name that the code puts together or
+decodes while it runs, or takes from a variable; code that is first written to a file and run
+later; an interpreter that zn does not know by name; and code that a program fetches. The check
+reads the names and not what the code does with them, so code that only prints the name of a
+protected file can be refused too.
+
+For these files and folders, paths are checked after `~`, variables and symlinks are resolved,
 and globs and brace lists are checked against the files that exist now and
 against the names they could match. A name after a `cd` is checked in every folder the
 command can be in, also when the `cd` fails. A redirection joined to a file name, a name
