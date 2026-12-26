@@ -2005,7 +2005,7 @@ function bashDenialText(cmd, opts = {}) {
   }
   opts.envFileValues = envFileValues;
   opts.dotenvxGetWords = dotenvxGetWords;
-  if (/\$\(|`/.test(text) || words.some((w) => CODE_CMDS_RE.test(bareHead(w.head))) ||
+  if (/\$\(|`/.test(text) || words.some((w) => CODE_CMDS_RE.test(bareHead(w.head))) || readings.some(codeBehindProgram) ||
       (/\.env/i.test(text) && words.some((w) => w.head !== '' && !envFileValues.has(w) && !dotenvReadOnlyWord(w, codes.size > 0)))) {
     const split = [];
     // A plain word already judged read-only on its own (cat .env, source .env, --env-file=.env) is not judged again here: one split
@@ -3396,6 +3396,19 @@ function gitObjectDenial(text, opts) {
 // Commands that change the directory the rest of the command runs in.
 const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
 // Interpreters and shells whose code argument can name a file inside quotes or brackets.
+/* Whether a program of the command starts an interpreter with code in its arguments: env node -e "...", uv run python -c "...". The
+   interpreter is then a word and not the command's own name. Without an option that takes code (apt install python) nothing is run. */
+function codeBehindProgram(words) {
+  let seq = null;
+  for (const w of words) {
+    if (typeof w.text !== 'string' || w.redirectTarget) continue;
+    if (w.head !== '' && w.text !== w.head && CODE_CMDS_RE.test(programName(w.text))) seq = w.seq;
+    else if (seq !== null && w.seq === seq && CODE_OPTION_RE.test(w.text)) return true;
+  }
+  return false;
+}
+// -c, -e, -ne, -pe, -lc, --eval, --print, eval, -Command, /c, also with the code glued to it (-c'...', --eval=...).
+const CODE_OPTION_RE = /^(?:-[A-Za-z]*[ceEpr](?![A-Za-z]*$)|-[A-Za-z]{0,5}[ceEpr]$|--(?:eval|print|run|command|execute)(?:=|$)|eval$|-(?:command|encodedcommand)$|\/[ck]$)/;
 const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
 const CD_BASES_MAX = 16; // above it, folders that are not on disk and lead to the same places are taken as one (oneOfEach)
 const CD_BASES_FULL = 256; // above it, the command is refused
