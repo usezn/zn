@@ -130,9 +130,9 @@ exports a public key, is not affected.
 Template files named `.env.example`, `.env.sample` or `.env.template` (also with a
 middle part, such as `.env.local.example`) can be read, because they are meant to
 hold placeholders. Any other name, such as `.env.example.bak`, `.env.examplex` or
-`.env.local`, stays blocked. zn judges these commands by the file name; it does not
-open the file, and it does not follow a symbolic link. Keep real values out of
-template files.
+`.env.local`, stays blocked. zn judges a template by its name and does not open it, so
+keep real values out of template files. A template that is a link to another file is
+judged as that file.
 
 ### Name, address and username
 

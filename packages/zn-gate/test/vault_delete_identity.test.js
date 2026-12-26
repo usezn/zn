@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const cp = require('child_process');
+const cp = require('../lib/programs');
 
 const spawned = [];
 const realSpawnSync = cp.spawnSync;
