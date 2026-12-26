@@ -166,17 +166,19 @@ const TEXT_LINKS_MAX = 255;
 /**
  * The real path of `p` with each ".." taken off the text, in the path and in every link: what fs.realpathSync gave on every system up to
  * Node.js 25. The two only differ over a link with a ".." after a name, so Node's own is asked until one was read (realOf follows the
- * links of a path before it asks). Throws as fs.realpathSync does.
+ * links of a path before it asks). Then the system is not asked whether a link leads anywhere: the file can be at the place by the text and
+ * not at the one the system finds. Throws when there is nothing at the place by the text, unless `missing`: then it is that place.
  */
-function textPath(p) {
+function textPath(p, missing = false) {
   if (BY_TEXT || !sawUpLink) return fs.realpathSync(path.resolve(p));
   let rest = path.resolve(p).split('/').filter(Boolean);
   let cur = '/';
   let links = 0;
   while (rest.length) {
     const next = path.join(cur, rest.shift());
-    if (!fs.lstatSync(next).isSymbolicLink()) { cur = next; continue; }
-    fs.statSync(next); // a link that leads nowhere, or round in a circle, fails here with the system's own error
+    let own;
+    try { own = fs.lstatSync(next); } catch (e) { if (missing === true && e.code === 'ENOENT') return path.join(next, ...rest); throw e; }
+    if (!own.isSymbolicLink()) { cur = next; continue; }
     if (++links > TEXT_LINKS_MAX) throw Object.assign(new Error('ELOOP: too many symbolic links encountered, realpath'), { code: 'ELOOP', path: p });
     rest = path.resolve(cur, fs.readlinkSync(next)).split('/').filter(Boolean).concat(rest);
     cur = '/';
@@ -374,8 +376,8 @@ function realOf(p, realpath) {
   const byText = () => upLinks && realpath === textPath;
   const ask = () => {
     const far = ofDisk ? followTyped(p, { left: 40 }) : null;
-    if (far !== null && (far !== NOT_THERE || lookups)) return null;
-    if (lookups && ofDisk && knownMissing(p)) return null;
+    if (far !== null && (far !== NOT_THERE || (lookups && !byText()))) return null;
+    if (lookups && ofDisk && !byText() && knownMissing(p)) return null; // what the system does not find can be there by the text
     try {
       const real = realpath(p);
       if (lookups && ofDisk && !byText()) noteLed(p, real);
@@ -448,7 +450,17 @@ function nativeTargetOf(file, { platform = process.platform, realpath = fs.realp
 function targetsOf(file, opts = {}) {
   const real = resolveTarget(file, textPath);
   if ((opts.platform || process.platform) === 'win32') return [real, nativeTargetOf(file, opts)];
-  return upLinks ? [real, resolveTarget(file, fs.realpathSync.native)] : [real];
+  if (!upLinks) return [real];
+  const places = [real, resolveTarget(file, fs.realpathSync.native)];
+  const byText = textPlace(file);
+  if (byText !== null && !places.includes(byText)) places.push(byText);
+  return places;
+}
+
+/** Where the text of `file` and of its links leads, whether or not something is there; null for a path that is not looked up, or a circle. */
+function textPlace(file) {
+  if (leadsFar(path.resolve(file)) !== null) return null;
+  try { return textPath(file, true); } catch (_) { return null; }
 }
 
 /** Where the text of the links of `p` leads (textPath), when a link with a ".." after a name was read; null otherwise. */

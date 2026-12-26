@@ -82,6 +82,27 @@ test('the file the text names is judged too, as a tool can work the path out bef
       fs.rmSync(at('round'), { force: true });
       fs.symlinkSync('round', at('round'));
       assert.throws(() => files.textPath(at('round')), { code: 'ELOOP' });
+      // A circle that only the text goes round: s/../again is this link by the text, and is not there for the system.
+      fs.rmSync(at('again'), { force: true });
+      fs.symlinkSync('s/../again', at('again'));
+      assert.throws(() => files.textPath(at('again')), { code: 'ELOOP' });
+      assert.equal(files.textTargetOf(at('again')), null);
+    }
+    // There by the text and not for the system.
+    fs.rmSync(path.join(o.home, 'other', '.env'));
+    fs.symlinkSync('le', at('le2'));
+    fs.mkdirSync(at('conf'));
+    fs.symlinkSync('s/../conf', at('lconf'));
+    fs.writeFileSync(at('conf/.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+    for (const real of [saved, asked]) {
+      fs.realpathSync = real;
+      assert.equal(files.textPath(at('le')), at('.env'));
+      for (const look of [(f) => f(), files.withLookups]) assert.ok(look(() => files.targetsOf(at('lconf/.env'))).includes(at('conf/.env')));
+      for (const n of ['le', 'le2', 's/../.env', 'lconf/.env']) {
+        assert.match(String(policy.readDenial(o.cwd + '/' + n, o)), /secret-file:dotenv/, n);
+        assert.match(String(policy.bashDenial('cat ' + n, o)), /secret-file:dotenv/, n);
+      }
+      for (const n of ['gone', 'again', 'round', 's/../none.txt']) assert.equal(policy.bashDenial('cat ' + n, o), null, n);
     }
   } finally { fs.realpathSync = saved; }
 });
