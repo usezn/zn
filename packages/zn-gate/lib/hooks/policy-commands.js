@@ -2029,6 +2029,9 @@ function bashDenialText(cmd, opts = {}) {
       const n = accounted.get(t);
       if (n) { accounted.set(t, n - 1); continue; }
       split.push({ text: t, redirectTarget: false, head: '', seq: 0 });
+      // The backslash of an escaped quote stays on the name before it: python3 -c "open(\".env\")" leaves .env\ here.
+      const bare = t.replace(/\\+$/, '');
+      if (bare && bare !== t) split.push({ text: bare, redirectTarget: false, head: '', seq: 0 });
     }
     words.push(...split);
     readings.push(split);
