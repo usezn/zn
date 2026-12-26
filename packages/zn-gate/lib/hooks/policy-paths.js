@@ -761,7 +761,9 @@ function linkedAfterCd(text, opts) {
     const at = process.platform === 'win32' ? placesOf(p, cwd).pop() : p; // there realpath goes by the text
     // A folder that the command makes is not there yet: what is above it is found by the text.
     const opened = real(at) || real(path.resolve(at)) || path.join(real(path.dirname(at)) || path.dirname(at), path.basename(at));
-    if (opened !== plain) out.push(p);
+    // The system can find nothing behind a link whose text names a file (textPath): then that file is judged.
+    const byText = opened === plain ? textTargetOf(path.resolve(at)) : null;
+    if (opened !== plain || (byText !== null && byText !== plain)) out.push(p);
   };
   // tee {a,b} and cat x* name each file that the shell makes of them.
   const names = GLOB_RE.test(text) ? (expandBraces(text) || []).filter((n) => n && !path.isAbsolute(n)) : [text];
