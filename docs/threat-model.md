@@ -112,10 +112,11 @@ and bash before 5.2); a `cd` that a loop or a function repeats, and a folder tak
 the folder stack (`dirs`); a link to these settings that is joined to an option after a
 comma or after more than eight letters; a file that the text of a `sed` or `awk` program
 names through a link or after a `cd`; a copy into a settings folder when another program
-gives the names (`xargs`, `find -exec`), when the same command makes the file and a
-pattern (`d/*`) or the contents of a folder (`d/.`) brings it, when a folder is copied
-whole with such settings inside it, or when the copy runs through another program such
-as `busybox cp` or one whose name is in a variable; a file unpacked or downloaded into a
+gives the names (`xargs`, `find -exec`), when the name is in a variable that the command
+does not set (`cp $f .gemini/`), when the same command makes the file and a pattern
+(`d/*`) or the contents of a folder (`d/.`) brings it, when a folder is copied whole
+with such settings inside it, or when the copy runs through another program such as
+`busybox cp` or one whose name is in a variable; a file unpacked or downloaded into a
 settings folder (`tar -C`, `unzip -d`, `cpio -p`, `scp`, `curl --output-dir`); a copy
 that brings the source folder with it (`cp --parents`, `rsync -R`, `xcopy /s` with a
 pattern), one with more than 64 options with a value after the folder, and, in
