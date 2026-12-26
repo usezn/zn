@@ -134,6 +134,25 @@ test('the file only the text names is judged after a change of folder too', { sk
   } finally { fs.realpathSync = saved; }
 });
 
+test('a link to a secret file is refused in the code of an interpreter after a change of folder', { skip }, (t) => {
+  const o = tree(t);
+  const at = (...n) => path.join(o.cwd, ...n);
+  fs.writeFileSync(at('.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
+  fs.writeFileSync(at('plain.txt'), 'x\n');
+  fs.mkdirSync(at('out', 'v1'), { recursive: true });
+  for (const [name, to] of Object.entries({ 'out/pl': '../.env', 'out/ok': '../plain.txt', 'out/gone': '../none', pr: '.env', dir: 'out' })) fs.symlinkSync(to, at(name));
+  const js = (f) => 'node -e "console.log(require(\'fs\').readFileSync(\'' + f + '\', \'utf8\'))"';
+  const refused = ['cd out && ' + js('pl'), 'cd out; ' + js('./pl'), 'cd out && ' + js('../pr'), '(cd out && ' + js('pl') + ')', 'pushd out && ' + js('pl'), 'cd out/v1 && ' + js('../pl'), 'cd dir && ' + js('pl'),
+    'env -C out ' + js('pl'), 'cd out && python3 -c "print(open(\'pl\').read())"', 'cd out && ruby -e "puts File.read(\'pl\')"', "cd out && python3 - <<'PY'\nprint(open('pl').read())\nPY", js('pr'), js('out/pl')];
+  const allowed = ['cd out && ' + js('ok'), 'cd out && ' + js('gone'), 'cd out && ' + js('none'), 'cd out && node -e "console.log(1)"', js('pl'), js('pl') + ' && cd out', 'cd out && git commit -m "fix pl"', 'cd out && npm test'];
+  for (const c of refused) assert.match(String(policy.bashDenial(c, o)), /secret-file:dotenv/, c);
+  for (const c of allowed) assert.equal(policy.bashDenial(c, o), null, c);
+  // A long script after a cd is still read to its end.
+  const long = (last) => "cd out && python3 - <<'PY'\n" + Array.from({ length: 900 }, (_, i) => 'v' + i + ' = f' + i + "(a, 'k" + i + "')").join('\n') + '\n' + last + '\nPY';
+  assert.equal(policy.bashDenial(long('print(1)'), o), null);
+  assert.match(String(policy.bashDenial(long("open('pl')"), o)), /secret-file:dotenv/);
+});
+
 test('an ordinary file reached the same way is allowed', { skip }, (t) => {
   const o = tree(t);
   for (const p of ['ok', 's/../notes.txt', 'sub/../none.txt', 's/../none/.env']) assert.equal(policy.readDenial(o.cwd + '/' + p, o), null, p);

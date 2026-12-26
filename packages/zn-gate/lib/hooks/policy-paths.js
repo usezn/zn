@@ -750,8 +750,10 @@ function namesOnDisk(pattern, base, budget, foldersOnly = false) {
 /**
  * The full paths a relative name stands for after a cd of the command, when a link is on the way: such a name says nothing about the
  * file it opens, so it is judged as if that path was typed. A cd that cannot be followed may lead to the home folder.
+ * `inCode`: a word of the code an interpreter runs. Most of those name no file, so a bare name is first looked for in the folder. 32
+ * such looks count as one path, so that a long script after a cd is not refused for its length much sooner than one without it.
  */
-function linkedAfterCd(text, opts) {
+function linkedAfterCd(text, opts, inCode = false) {
   const bases = opts.cdBases;
   if (!bases || !bases.moved || path.isAbsolute(text) || /^[~$`%\\]/.test(text)) return [];
   const cwd = path.resolve(opts.cwd || process.cwd());
@@ -769,7 +771,12 @@ function linkedAfterCd(text, opts) {
   const names = GLOB_RE.test(text) ? (expandBraces(text) || []).filter((n) => n && !path.isAbsolute(n)) : [text];
   for (const b of new Set([...bases.dirs, ...(bases.unknown ? [opts.home || os.homedir()] : [])])) {
     if (b === cwd) continue;
+    const quick = inCode && leadsFar(b) === null;
     for (const name of names) {
+      if (quick && !/[\\/*?[]/.test(name)) {
+        if (overBudget(opts.budget, 1 / 32)) return out;
+        try { if (!fs.lstatSync(path.join(b, name), { throwIfNoEntry: false })) continue; } catch (_) { continue; } // too long for a name
+      }
       if (overBudget(opts.budget, 1)) return out;
       if (!/[*?[]/.test(name)) { add(joinTyped(b, name), path.join(real(b) || b, name)); continue; }
       const straight = new Map(); // a folder -> its real place when no link leads to it

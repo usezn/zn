@@ -59,7 +59,7 @@ function wordsAfterCd(readings) {
     const elsewhere = ofEnvOrGit(words);
     for (let k = 0; k < words.length; k++) {
       const x = words[k];
-      if (seen && typeof x.text === 'string') keys.add(x.seq + ':' + x.text);
+      if ((seen || x.afterCd) && typeof x.text === 'string') keys.add(x.seq + ':' + x.text);
       const word = String(x.text).replace(/^[({]+/, '').toLowerCase();
       if (CD_CMDS.has(word) || word === 'popd' || word === 'pop-location') seen = true;
       else if (elsewhere[k] && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
@@ -2024,14 +2024,18 @@ function bashDenialText(cmd, opts = {}) {
       if (!envFileValues.has(w) && !dotenvReadOnlyWord(w, codes.size > 0)) continue;
       for (const t of w.text.split(SPLIT_RE)) if (t) accounted.set(t, (accounted.get(t) || 0) + 1);
     }
+    // A cd is one of the words set aside, so what stands after it is noted here: cd out && node -e "readFileSync('x')" opens out/x.
+    let afterCd = false;
     for (const t of text.split(SPLIT_RE)) {
       if (!t) continue;
+      const stands = afterCd;
+      if (/^(?:-C|--chdir|popd|pop-location)$/i.test(t) || CD_CMDS.has(t.toLowerCase())) afterCd = true;
       const n = accounted.get(t);
       if (n) { accounted.set(t, n - 1); continue; }
-      split.push({ text: t, redirectTarget: false, head: '', seq: 0 });
+      split.push({ text: t, redirectTarget: false, head: '', seq: 0, afterCd: stands });
       // The backslash of an escaped quote stays on the name before it: python3 -c "open(\".env\")" leaves .env\ here.
       const bare = t.replace(/\\+$/, '');
-      if (bare && bare !== t) split.push({ text: bare, redirectTarget: false, head: '', seq: 0 });
+      if (bare && bare !== t) split.push({ text: bare, redirectTarget: false, head: '', seq: 0, afterCd: stands });
     }
     words.push(...split);
     readings.push(split);
@@ -2206,7 +2210,7 @@ function bashDenialText(cmd, opts = {}) {
       for (const o of pathReadings(text, opts)) if (o !== opts) queue.push({ w, view: o });
       if (text !== w.head && !linkedSeen.has(text) && afterCdKeys.has(w.seq + ':' + (w.typed || w.text)) && !onlyEntered(w)) {
         linkedSeen.add(text);
-        for (const p of linkedAfterCd(text, opts)) queue.push({ w, view: opts, typed: p });
+        for (const p of linkedAfterCd(text, opts, w.afterCd !== undefined)) queue.push({ w, view: opts, typed: p });
         if ((writing || w.redirectTarget) && !path.isAbsolute(text)) for (const p of settingsLinksNamed(text, opts)) queue.push({ w, view: opts, typed: p });
         if (overBudget(opts.budget, 0)) return TOO_SLOW_MESSAGE;
       }
