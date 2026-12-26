@@ -25,7 +25,7 @@ const WRITE = ['echo x > ../P', 'echo x | tee .{.,x}/P', 'cat <x>I', 'cat >../P<
 // Programs that make a folder. The check must not depend on knowing them.
 const MAKERS = ['mkdir -p new', 'command mkdir -p new', 'env mkdir -p new', 'nice mkdir -p new', 'bash -c "mkdir -p new"', 'echo new | xargs mkdir -p', 'M=mkdir; $M -p new', 'N=new; mkdir -p $N', 'cp -r in/deep new', 'node -e "fs.mkdirSync(`new`)"'];
 const WHOLE = { read: ['env -C in cat ../P', '(cd in && cat I)', "sh -c 'cd in && cat ../P'", 'cat in/../P', 'cat s/../.env', ...MAKERS.flatMap((m) => [m + '; cd new; cat ../P', m + '; cd new; cat ../in/I'])], write: ['env -C in tee ../P < x', '(cd in; echo x > I)', "sh -c 'cd in && echo x > ../P'", 'echo x > in/../P', ...MAKERS.flatMap((m) => [m + '; cd new; echo x > ../P', m + '; cd new; cd . > ../in/I'])] };
-/* What the check does not see, as docs/threat-model.md says. */
+/* What the check does not see, as the threat model in the docs says. */
 const NOT_SEEN = {
   'a read in a folder that is only known while the command runs': (kind, c) => kind === 'read' && c.includes('$(echo in)'),
   'a link that a recursive search meets on its way': (kind, c) => c.includes('grep -R'),
