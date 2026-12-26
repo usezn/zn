@@ -119,8 +119,10 @@ as `busybox cp` or one whose name is in a variable; a file unpacked or downloade
 settings folder (`tar -C`, `unzip -d`, `cpio -p`, `scp`, `curl --output-dir`); a copy
 that brings the source folder with it (`cp --parents`, `rsync -R`, `xcopy /s` with a
 pattern), one with more than 64 options with a value after the folder, and, in
-PowerShell, one inside a block (`{ ... }`) on one line, which zn sees only in some forms,
-or one with a block comment (`<# note #>`) beside the folder; and what a script writes.
+PowerShell, one that is not written as a plain command (behind an assignment such as
+`$null = Copy-Item ...` or after a dot, with the file name in a variable, inside a block
+`{ ... }` on one line, or with a block comment `<# note #>` beside the folder), of which
+zn sees only some forms; and what a script writes.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,
