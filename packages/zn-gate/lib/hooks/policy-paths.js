@@ -12,7 +12,7 @@
 module.exports = (function policyPaths(deps) {
   const {
     fs, os, path, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, OPAQUE_WRITE, PRELOAD_WRITE_NAMES,
-    exists, leadsFar, realOf, targetsOf, textTargetOf, znCommand, normalizeWin32Spelling,
+    exists, leadsFar, realOf, targetsOf, textPath, textTargetOf, znCommand, normalizeWin32Spelling,
   } = deps;
 
 /* ------------------------------ paths ------------------------------ */
@@ -591,7 +591,7 @@ function classifyResolved(abs, ctx) {
     const fsRoot = keyOf(slash(path.parse(ctx.znHome).root)).replace(/\/+$/, '');
     const rawZn = slash(path.resolve(ctx.znHome)).replace(/\/+$/, '');
     const rawHomes = [path.resolve(home)];
-    const realHome = realOf(home, fs.realpathSync);
+    const realHome = realOf(home, textPath);
     if (realHome !== null) rawHomes.push(realHome);
     const sameHome = (x) => x.replace(/\/+$/, '') === zh &&
       (platformCaseInsensitive() || rawHomes.some((r) => slash(r).replace(/\/+$/, '').normalize('NFC') === rawZn.normalize('NFC')));

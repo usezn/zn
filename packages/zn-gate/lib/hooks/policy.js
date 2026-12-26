@@ -25,14 +25,14 @@ const { outsideRel } = require('../path-outside');
 const dotenv = require('../broker/dotenv');
 const { hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, PRELOAD_WRITE_NAMES } = require('../loader-env');
 const markers = require('../broker/markers');
-const { exists, leadsFar, farPlace, realOf, targetsOf, textTargetOf, withLookups } = require('../broker/files');
+const { exists, leadsFar, farPlace, realOf, targetsOf, textPath, textTargetOf, withLookups } = require('../broker/files');
 const { znCommand, cliName } = require('../zn-command');
 
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-25.6';
+const POLICY_RULES_VERSION = '2026-12-26.1';
 
 // The rest of the policy lives in these modules, loaded here in this order (each one uses only the ones above it).
 const {
@@ -50,7 +50,7 @@ const {
   SHELL_PATCH_WRITES_RE, HOME_TOKEN_NAME_RE, thisMachine,
 } = require('./policy-paths')({
   fs, os, path, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, OPAQUE_WRITE, PRELOAD_WRITE_NAMES,
-  exists, leadsFar, realOf, targetsOf, textTargetOf, znCommand, normalizeWin32Spelling,
+  exists, leadsFar, realOf, targetsOf, textPath, textTargetOf, znCommand, normalizeWin32Spelling,
 });
 const {
   gpgSecretExportDenial, credentialAfterCd, readDenial, keyFileDenial, writeDenial, mcpPathDenial, writtenByProgram,

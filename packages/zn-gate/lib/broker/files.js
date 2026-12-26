@@ -145,9 +145,9 @@ const NOT_THERE = Symbol('not there');
 
 /*
  * A ".." after a name. Windows takes it off the text of a path. Every other system goes to the folder that name really is, and up from there:
- * with s a link to /other/deep, s/../x is /other/x, and the text says x. The same holds for the text of a link. path.resolve and Node's own
- * fs.realpathSync go by the text on every system, so where the two differ both places are judged: a tool can work the path out by the text
- * before it opens it.
+ * with s a link to /other/deep, s/../x is /other/x, and the text says x. The same holds for the text of a link. path.resolve goes by the text
+ * on every system, and so did Node's own fs.realpathSync up to Node.js 25 (from 26 on it does so on Windows only). Where the two differ both
+ * places are judged: a tool can work the path out by the text before it opens it. textPath gives the place by the text on every Node.js.
  */
 const BY_TEXT = process.platform === 'win32';
 const DOTS_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
@@ -160,6 +160,29 @@ function upAfterName(text) {
   return false;
 }
 let upLinks = false; // whether this process has read a link with such a text: then the system is asked too where a path leads (targetsOf)
+let sawUpLink = false; // the same, and never set back (realTargetOf sets upLinks back for a moment)
+const TEXT_LINKS_MAX = 255;
+
+/**
+ * The real path of `p` with each ".." taken off the text, in the path and in every link: what fs.realpathSync gave on every system up to
+ * Node.js 25. The two only differ over a link with a ".." after a name, so Node's own is asked until one was read (realOf follows the
+ * links of a path before it asks). Throws as fs.realpathSync does.
+ */
+function textPath(p) {
+  if (BY_TEXT || !sawUpLink) return fs.realpathSync(path.resolve(p));
+  let rest = path.resolve(p).split('/').filter(Boolean);
+  let cur = '/';
+  let links = 0;
+  while (rest.length) {
+    const next = path.join(cur, rest.shift());
+    if (!fs.lstatSync(next).isSymbolicLink()) { cur = next; continue; }
+    fs.statSync(next); // a link that leads nowhere, or round in a circle, fails here with the system's own error
+    if (++links > TEXT_LINKS_MAX) throw Object.assign(new Error('ELOOP: too many symbolic links encountered, realpath'), { code: 'ELOOP', path: p });
+    rest = path.resolve(cur, fs.readlinkSync(next)).split('/').filter(Boolean).concat(rest);
+    cur = '/';
+  }
+  return cur;
+}
 
 /** fs.realpathSync as the system does it. Only for a path that does not lead far. On Windows, Node's own version: the native one also changes short names. */
 function realPath(p) {
@@ -219,7 +242,7 @@ function linkedFar(p, steps) {
   if (!path.isAbsolute(to)) try { dir = realPath(dir); } catch (_) { /* taken as written */ }
   let far = follow(path.resolve(dir, to), steps);
   if (upAfterName(to)) {
-    upLinks = true;
+    upLinks = sawUpLink = true;
     if (far === null || far === NOT_THERE) far = followUp(to, dir, steps);
   }
   return far === NOT_THERE ? null : far;
@@ -346,9 +369,9 @@ function exists(p) {
 
 /** `realpath(p)`, or null when it fails or p is not looked up (leadsFar), asked once per path and resolver during a check. */
 function realOf(p, realpath) {
-  const ofDisk = realpath === fs.realpathSync || realpath === fs.realpathSync.native; // not one passed in by a test
-  // Node's own version, once a link with a ".." after a name was read: its answer can be about another file, so nothing is concluded from it.
-  const byText = () => upLinks && realpath === fs.realpathSync;
+  const ofDisk = realpath === textPath || realpath === fs.realpathSync || realpath === fs.realpathSync.native; // not one passed in by a test
+  // By the text, once a link with a ".." after a name was read: the answer can be about another file, so nothing is concluded from it.
+  const byText = () => upLinks && realpath === textPath;
   const ask = () => {
     const far = ofDisk ? followTyped(p, { left: 40 }) : null;
     if (far !== null && (far !== NOT_THERE || lookups)) return null;
@@ -396,11 +419,11 @@ function resolveTarget(file, realpath) {
   return real === null ? abs : path.join(real, ...parts.slice(i));
 }
 
-/** When a link on the way has a ".." after a name, the system says where the path leads: Node's own version goes by the text. */
+/** When a link on the way has a ".." after a name, the system says where the path leads: textPath goes by the text. */
 function realTargetOf(file) {
   const before = upLinks;
   upLinks = false;
-  const byText = resolveTarget(file, fs.realpathSync);
+  const byText = resolveTarget(file, textPath);
   const onTheWay = upLinks;
   upLinks = before || onTheWay;
   return onTheWay || (lookups && upLinks) ? resolveTarget(file, fs.realpathSync.native) : byText;
@@ -423,14 +446,14 @@ function nativeTargetOf(file, { platform = process.platform, realpath = fs.realp
  * once a link with a ".." after a name was read: then the place by the text and the place of the system can differ, and both are judged.
  */
 function targetsOf(file, opts = {}) {
-  const real = resolveTarget(file, fs.realpathSync);
+  const real = resolveTarget(file, textPath);
   if ((opts.platform || process.platform) === 'win32') return [real, nativeTargetOf(file, opts)];
   return upLinks ? [real, resolveTarget(file, fs.realpathSync.native)] : [real];
 }
 
-/** Where the text of the links of `p` leads (Node's own realpath), when a link with a ".." after a name was read; null otherwise. */
+/** Where the text of the links of `p` leads (textPath), when a link with a ".." after a name was read; null otherwise. */
 function textTargetOf(p) {
-  return upLinks ? realOf(p, fs.realpathSync) : null;
+  return upLinks ? realOf(p, textPath) : null;
 }
 
 /**
@@ -450,4 +473,4 @@ function writeFileAtomic(file, data, mode = 0o600) {
   }
 }
 
-module.exports = { farPath, leadsFar, lookAt, realPath, textTargetOf, farPlace, otherDrive, nearTo, keepFar, exists, realOf, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };
+module.exports = { farPath, leadsFar, lookAt, realPath, textPath, textTargetOf, farPlace, otherDrive, nearTo, keepFar, exists, realOf, gitStatusOf, withLookups, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };

@@ -61,6 +61,29 @@ test('the file the text names is judged too, as a tool can work the path out bef
   fs.writeFileSync(path.join(o.cwd, '.env'), 'DATABASE_PASSWORD=made-up-value-0123456789\n');
   assert.match(String(policy.readDenial(o.cwd + '/s/../.env', o)), /secret-file:dotenv/);
   assert.match(String(policy.readDenial(o.cwd + '/le', o)), /secret-file:dotenv/);
+
+  // The place by the text does not depend on the Node.js version: up to 25 fs.realpathSync goes by the text, from 26 on as the system does.
+  const saved = fs.realpathSync;
+  const at = (n) => path.join(o.cwd, n);
+  const byText = { le: at('.env'), lle: at('.env'), labs: at('.env'), ld: path.join(o.home, 'other', '.env'), s: path.join(o.home, 'other', 'deep') };
+  const asked = Object.assign((p) => saved.native(p), { native: saved.native });
+  try {
+    for (const real of [saved, asked]) {
+      fs.realpathSync = real;
+      for (const [n, place] of Object.entries(byText)) assert.equal(files.textPath(at(n)), place, n);
+      assert.equal(files.textTargetOf(at('le')), at('.env'));
+      assert.deepEqual(files.targetsOf(at('le')), [at('.env'), path.join(o.home, 'other', '.env')]);
+      assert.deepEqual(files.withLookups(() => files.targetsOf(at('le'))), [at('.env'), path.join(o.home, 'other', '.env')]);
+      assert.equal(files.realTargetOf(at('le')), path.join(o.home, 'other', '.env'));
+      assert.match(String(policy.readDenial(at('le'), o)), /secret-file:dotenv/);
+      fs.rmSync(at('gone'), { force: true });
+      fs.symlinkSync('s/../none', at('gone'));
+      assert.throws(() => files.textPath(at('gone')), { code: 'ENOENT' });
+      fs.rmSync(at('round'), { force: true });
+      fs.symlinkSync('round', at('round'));
+      assert.throws(() => files.textPath(at('round')), { code: 'ELOOP' });
+    }
+  } finally { fs.realpathSync = saved; }
 });
 
 test('an ordinary file reached the same way is allowed', { skip }, (t) => {
