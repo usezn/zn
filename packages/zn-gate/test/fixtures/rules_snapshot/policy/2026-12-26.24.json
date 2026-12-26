@@ -1,6 +1,6 @@
 {
   "version_const": "POLICY_RULES_VERSION",
-  "version": "2026-12-26.22",
+  "version": "2026-12-26.24",
   "ids": [
     "INSTRUCTION_FILE_NAMES",
     "SHELL_SCAN_CAP",
@@ -45,10 +45,10 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "ad01988f0ab6b4b256cacd88c7f4ea45518a2c0931028689a2afc52f8a322345",
+    "lib/hooks/policy.js": "bd8f4e2273eda14a4fac4a7266f8e5b83d24ad4f060d08961d00dcb836ff5ace",
     "lib/hooks/policy-paths.js": "8454fec783ee42bb1c1261412508aecd0bd289f51bc8023cd9eccd60ae184c11",
     "lib/hooks/policy-shell.js": "87fbf44e790cd2404ac584c8bad2746db2fea80e1079706ef72f0bbc94e5c2dd",
-    "lib/hooks/policy-commands.js": "5cf32f662f3761d71301495804ff895720e40cb803a42fa76a8fac26ef439579",
+    "lib/hooks/policy-commands.js": "3f542afd520a7a4598418ca81bddf4b47ac69d5593c178e8561ae697e3835bc8",
     "lib/hooks/find-reach.js": "506f71a9f2d32b70ccb1a63fab5ceea6abcd6c415fcc1cbd49197746fc86e3aa",
     "lib/hooks/level-readings.js": "2e8c7afe53becd09913d1149747d9fd9ffa31086522b70cec6dbff235f054328",
     "lib/win-path.js": "375fb24b39f0be7a84e11caab684e8c5b097fe26673d1f091c8a4c18d1a07d74",

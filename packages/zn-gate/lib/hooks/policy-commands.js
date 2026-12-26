@@ -2029,6 +2029,7 @@ function bashDenialText(cmd, opts = {}) {
     // A cd is one of the words set aside, so what stands after it is noted here: cd out && node -e "readFileSync('x')" opens out/x.
     let afterCd = false;
     const judge = (t, stands) => split.push({ text: t, redirectTarget: false, head: '', seq: 0, afterCd: stands });
+    const homeFolder = opts.home || os.homedir(); // the hooks give no home: it is the one of the account
     const readCode = (code, first) => {
       const tokens = [...code.matchAll(CODE_WORD_RE)];
       const namesHome = CODE_HOME_RE.test(code);
@@ -2044,7 +2045,7 @@ function bashDenialText(cmd, opts = {}) {
         const bare = t.replace(/\\+$/, '');
         if (bare && bare !== t && !/[*?[\]]/.test(bare)) judge(bare, stands); // '\(.*[^/]\)' is a regular expression
         // The code writes the home folder apart: homedir() + '/.aws/credentials', join(homedir(), '.aws', 'credentials').
-        for (const rest of opts.home ? pathsAfterHome(tokens, k, bare, namesHome, code) : []) judge(opts.home + rest, stands);
+        for (const rest of pathsAfterHome(tokens, k, bare, namesHome, code)) judge(homeFolder + rest, stands);
       }
     };
     readCode(text, true);
@@ -3424,8 +3425,11 @@ const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-loc
 function codeBehindProgram(words, fed) {
   let seq = null; // the command whose words follow an interpreter
   let bare = false; // no script after it yet: it reads its code from the input
+  let comment = null;
   for (const w of words) {
     if (typeof w.text !== 'string' || w.redirectTarget || w.input) continue;
+    if (w.text.startsWith('#')) comment = w.seq; // #!/usr/bin/env bash
+    if (w.seq === comment) continue;
     if (bare && w.seq !== seq) return true;
     if (w.head !== '' && w.text !== w.head && CODE_CMDS_RE.test(programName(w.text))) { seq = w.seq; bare = fed; }
     else if (seq !== null && w.seq === seq) {

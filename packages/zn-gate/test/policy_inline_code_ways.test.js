@@ -5,10 +5,13 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
+// As the hooks ask: no home folder given, so it is the one of the account.
+const HOME = '/home/u';
+process.env.HOME = HOME;
+process.env.USERPROFILE = HOME;
 const { bashDenial } = require('../lib/hooks/policy');
 
-const HOME = '/home/u';
-const opts = { home: HOME, cwd: `${HOME}/proj`, env: { HOME } };
+const opts = { cwd: `${HOME}/proj` };
 const refused = (c) => assert.ok(bashDenial(c, opts), `let through: ${c}`);
 const allowed = (c) => assert.strictEqual(bashDenial(c, opts), null, `refused: ${c}`);
 
@@ -71,6 +74,8 @@ test('regular expressions and ordinary programs of awk, sed, grep and expr are n
     'awk \'{print $1 > "out.txt"}\' data.txt',
     'awk \'$3 > 5 {print $1}\' data.txt | sort',
     'bun run dev | tee out.log',
+    "#!/usr/bin/env bash\nset -e\nls src | sed 's/*//'",
+    "#! /bin/sh\nls | cat",
     'deno run main.ts | cat',
   ]) allowed(c);
 });

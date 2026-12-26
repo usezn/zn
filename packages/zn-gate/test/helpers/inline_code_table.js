@@ -36,17 +36,39 @@ const JS = {
   copyover: (f) => fsCall('copyFileSync', (q) => `${q}a.txt${q},${f(q)}`),
 };
 
+// The ways to write a file of the home folder. rest is '/.aws/credentials'; a way that a language does not have is left out.
+const parts = (rest, q) => rest.slice(1).split('/').map((x) => q + x + q);
 const pyHome = (q) => `__import__(${q}os${q}).path.expanduser(${q}~${q})`;
 const pyJoin = (q) => `__import__(${q}os${q}).path.join`;
-const jsJoin = (q) => `require(${q}path${q}).join`;
 const jsHome = (q) => `require(${q}os${q}).homedir()`;
-// joint: what stands between the interpreter and its code.
+const jsJoin = (q) => `require(${q}path${q}).join`;
+const COMMON = {
+  full: (rest) => (q) => `${q}${HOME}${rest}${q}`,
+  'shell $HOME': (rest) => (q) => `${q}$HOME${rest}${q}`,
+};
+const PY_HOME = {
+  ...COMMON,
+  'home + rest': (rest) => (q) => `${pyHome(q)}+${q}${rest}${q}`,
+  '~ inside': (rest) => (q) => `__import__(${q}os${q}).path.expanduser(${q}~${rest}${q})`,
+  environ: (rest) => (q) => `__import__(${q}os${q}).environ[${q}HOME${q}]+${q}${rest}${q}`,
+  'join, parts': (rest) => (q) => `${pyJoin(q)}(${pyHome(q)},${parts(rest, q).join(',')})`,
+  'join, one piece': (rest) => (q) => `${pyJoin(q)}(${pyHome(q)},${q}${rest.slice(1)}${q})`,
+  'pathlib, parts': (rest) => (q) => `__import__(${q}pathlib${q}).Path.home()/${parts(rest, q).join('/')}`,
+  'pathlib, one piece': (rest) => (q) => `__import__(${q}pathlib${q}).Path.home() / ${q}${rest.slice(1)}${q}`,
+};
+const JS_HOME = {
+  ...COMMON,
+  'home + rest': (rest) => (q) => `${jsHome(q)}+${q}${rest}${q}`,
+  environ: (rest) => (q) => `process.env.HOME+${q}${rest}${q}`,
+  'join, parts': (rest) => (q) => `${jsJoin(q)}(${jsHome(q)},${parts(rest, q).join(',')})`,
+  'join, one piece': (rest) => (q) => `${jsJoin(q)}(${jsHome(q)}, ${q}${rest.slice(1)}${q})`,
+};
 const INTERPRETERS = {
-  'python3 -c': { code: PY, home: pyHome, join: pyJoin, joint: ' ' },
-  'python3 -': { code: PY, home: pyHome, join: pyJoin, heredoc: true },
-  'node -e': { code: JS, home: jsHome, join: jsJoin, joint: ' ' },
-  'node -p': { code: JS, home: jsHome, join: jsJoin, joint: ' ' },
-  'node --eval': { code: JS, home: jsHome, join: jsJoin, joint: '=' },
+  'python3 -c': { code: PY, home: PY_HOME, joint: ' ' },
+  'python3 -': { code: PY, home: PY_HOME, heredoc: true },
+  'node -e': { code: JS, home: JS_HOME, joint: ' ' },
+  'node -p': { code: JS, home: JS_HOME, joint: ' ' },
+  'node --eval': { code: JS, home: JS_HOME, joint: '=' },
 };
 
 const QUOTES = {
@@ -64,24 +86,28 @@ function behind(front, command) {
   return `${front} ${front.endsWith(' -c') ? shellWord(command) : command}`; // a shell takes the command as one word
 }
 
-/** Every cell: {op, interpreter, quotes, front, file, spelling, command}. A home file is spelled as its full path, as home + rest, or with join. */
-function cells(files = FILES) {
+/** Every cell: {op, interpreter, quotes, front, file, spelling, command}. The spelling is how the code writes the home folder.
+ *  With whole = false only two spellings are crossed with every front, and the others with none and env, to keep the suite quick. */
+function cells(files = FILES, whole = true) {
   const out = [];
   for (const [file, rest] of Object.entries(files)) {
     for (const [interpreter, it] of Object.entries(INTERPRETERS)) {
       const spellings = rest.startsWith('/')
-        ? { full: (q) => `${q}${HOME}${rest}${q}`, joined: (q) => `${it.home(q)}+${q}${rest}${q}`, join: (q) => `${it.join(q)}(${it.home(q)},${rest.slice(1).split('/').map((x) => q + x + q).join(',')})` }
+        ? Object.fromEntries(Object.entries(it.home).map(([name, way]) => [name, way(rest)]))
         : { full: (q) => `${q}${rest}${q}` };
       for (const [spelling, f] of Object.entries(spellings)) {
         for (const [op, make] of Object.entries(it.code)) {
           const code = make(f);
-          for (const front of FRONTS) {
+          const shellOnly = spelling === 'shell $HOME'; // the shell writes the folder only between double quotes
+          const fronts = whole || /^(?:full|home \+ rest)$/.test(spelling) ? FRONTS : FRONTS.slice(0, 2);
+          for (const front of fronts) {
             const add = (quotes, command) => out.push({ op, interpreter, quotes, front, file, spelling, command: behind(front, command) });
+            if (it.heredoc && shellOnly) continue;
             if (it.heredoc) {
               // The body of a here-document has no quotes around it: its strings use one kind or the other.
               for (const [name, q] of [['body, single', "'"], ['body, double', '"']]) add(name, `${interpreter} <<'EOF'\n${code(q)}\nEOF`);
             } else {
-              for (const [quotes, put] of Object.entries(QUOTES)) add(quotes, `${interpreter}${it.joint}${put(code)}`);
+              for (const [quotes, put] of Object.entries(QUOTES)) if (!shellOnly || quotes.startsWith('double')) add(quotes, `${interpreter}${it.joint}${put(code)}`);
             }
           }
         }
