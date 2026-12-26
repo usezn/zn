@@ -371,6 +371,7 @@ function exists(p) {
 
 /** `realpath(p)`, or null when it fails or p is not looked up (leadsFar), asked once per path and resolver during a check. */
 function realOf(p, realpath) {
+  if (BY_TEXT && realpath === textPath) realpath = fs.realpathSync; // the same question on Windows: asked once for both
   const ofDisk = realpath === textPath || realpath === fs.realpathSync || realpath === fs.realpathSync.native; // not one passed in by a test
   // By the text, once a link with a ".." after a name was read: the answer can be about another file, so nothing is concluded from it.
   const byText = () => upLinks && realpath === textPath;
