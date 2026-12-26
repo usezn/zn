@@ -13,6 +13,9 @@ const { tempDir } = require('./helpers/tmp');
 const policy = require('../lib/hooks/policy');
 
 const bash = process.platform !== 'win32' && spawnSync('bash', ['-c', 'echo ok'], { encoding: 'utf8' }).stdout === 'ok\n';
+// The rows use options of the GNU programs (-t, -S, options after the files), which cp, mv, ln and install of macOS do not have: the shell is asked only
+// where all four are the GNU ones. The decision is asked for every row on every system.
+const gnu = bash && ['cp', 'mv', 'ln', 'install'].every((x) => /GNU/.test(spawnSync(x, ['--version'], { encoding: 'utf8', timeout: 10000 }).stdout || ''));
 const FILES = ['settings.json', 'config.json', 'mcp_config.json', 'a.json', 'styleguide.md', 'x/settings.json', 'x/copilot/settings.json', 'y/a.txt', 'prompts/p.md'];
 const FOLDERS = ['.gemini', '.gemini/antigravity', '.github/copilot', '.zcode/cli', 'in/sub/.claude', 'sub/.claude', 'backup', 'config'];
 const lay = (t) => {
@@ -48,7 +51,7 @@ test('a copy into a settings folder is refused under the name that the file has'
   const wrong = [];
   for (const [c, file] of COPIES) {
     if (!refuses(c)) wrong.push('passes: ' + c);
-    if (!bash) continue;
+    if (!gnu) continue;
     spawnSync('bash', ['--norc', '--noprofile', '-c', c], { cwd: proj, env, stdio: 'ignore', timeout: 10000 });
     if (!fs.existsSync(path.join(proj, file))) wrong.push('the shell does not write ' + file + ': ' + c);
     fs.rmSync(path.join(proj, file), { force: true });
