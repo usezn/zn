@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-26.1';
+const POLICY_RULES_VERSION = '2026-12-26.2';
 
 // The rest of the policy lives in these modules, loaded here in this order (each one uses only the ones above it).
 const {

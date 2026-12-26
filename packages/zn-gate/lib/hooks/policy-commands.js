@@ -296,24 +296,25 @@ function allWords(cmd, posix = false) {
       const w = scan.words[k];
       const raw = rest.slice(w.start, w.end);
       const found = redirectionsOf(raw, posix === WIN_SEPARATOR_READING);
-      const at = { head, seq: guard, sub, gitArgs, git: gi >= 0, opAfter: scan.operator, raw };
+      // Written out, so that every word has the same shape: a copy by spread made each later look at a word slower on Node.js 18 and 20.
+      const word = (text, redirectTarget, input, by = head) => ({ text, redirectTarget, head: by, seq: guard, sub, gitArgs, git: gi >= 0, opAfter: scan.operator, raw, input });
       // The file of a redirection. On Windows a drive path after `>` is taken as typed: its backslashes are separators, not escapes.
       const file = (piece, op) => {
         const typed = op.out && /^[A-Za-z]:\\/.test(piece) && !/['"]/.test(piece);
-        out.push({ ...at, text: typed ? piece : dequoteFragment(piece, posix), redirectTarget: op.out, input: !op.out });
+        out.push(word(typed ? piece : dequoteFragment(piece, posix), op.out, !op.out));
       };
       if (!found) {
         // A quoted operator (">x", or ">" before a word) counts as one too.
         const quoted = /^(?:[0-9]*|\*)(?:>\||>>?)./.test(w.text) || (k > 0 && REDIRECT_OP_WORD_RE.test(scan.words[k - 1].text));
         if (open && !quoted) file(raw, open);
-        else out.push({ ...at, text: w.text.replace(/^(?:[0-9]*|\*)(?:>\||>>?)/, '').replace(/^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<>?/, ''), redirectTarget: quoted });
+        else out.push(word(/[<>]/.test(w.text) ? w.text.replace(/^(?:[0-9]*|\*)(?:>\||>>?)/, '').replace(/^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<>?/, '') : w.text, quoted));
         open = null;
         continue;
       }
       // cat<file, tee x<file, cat x>&1, <in>out: the word before the first operator and every file are words of their own.
       if (found.before) {
         if (open) file(found.before, open);
-        else out.push({ ...at, text: dequoteFragment(found.before, posix), head: k === 0 ? commandName([{ text: dequoteFragment(found.before, posix) }]) : head, redirectTarget: false });
+        else out.push(word(dequoteFragment(found.before, posix), false, undefined, k === 0 ? commandName([{ text: dequoteFragment(found.before, posix) }]) : head));
       }
       for (const op of found.ops) if (op.target) file(op.target, op);
       const last = found.ops[found.ops.length - 1];
@@ -325,7 +326,7 @@ function allWords(cmd, posix = false) {
       const raw = next ? rest.slice(scan.end + 1 + next.start, scan.end + 1 + next.end) : '';
       const found = redirectionsOf(raw, posix === WIN_SEPARATOR_READING);
       const name = found ? found.before : raw;
-      if (name && !/^[0-9]*-?$/.test(name)) out.push({ text: dequoteFragment(name, posix), redirectTarget: true, head, seq: guard, sub, gitArgs, git: gi >= 0 });
+      if (name && !/^[0-9]*-?$/.test(name)) out.push({ text: dequoteFragment(name, posix), redirectTarget: true, head, seq: guard, sub, gitArgs, git: gi >= 0, opAfter: undefined, raw: undefined, input: undefined });
     }
     rest = rest.slice(scan.end + 1);
   }
