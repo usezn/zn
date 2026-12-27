@@ -3425,35 +3425,45 @@ const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-loc
 function codeBehindProgram(words, fed) {
   let seq = null; // the command whose words follow an interpreter
   let bare = false; // no script after it yet: it reads its code from the input
+  let input = false; // the input is named as the script (python3 - one two): the words after it are arguments
   let comment = null;
   for (const w of words) {
     if (typeof w.text !== 'string' || w.redirectTarget || w.input) continue;
     if (w.text.startsWith('#')) comment = w.seq; // #!/usr/bin/env bash
     if (w.seq === comment) continue;
     if (bare && w.seq !== seq) return true;
-    if (w.head !== '' && w.text !== w.head && CODE_CMDS_RE.test(programName(w.text))) { seq = w.seq; bare = fed; }
+    if (w.head !== '' && w.text !== w.head && CODE_CMDS_RE.test(programName(w.text))) { seq = w.seq; bare = fed; input = false; }
     else if (seq !== null && w.seq === seq) {
       if (CODE_OPTION_RE.test(w.text)) return true;
-      if (!w.text.startsWith('-') && w.text !== 'run') bare = false; // deno run -, bun run -
+      // An empty word is what is left of <(echo '...').
+      if (fed && /^(?:|-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(w.text)) input = true;
+      if (!input && !w.text.startsWith('-') && w.text !== 'run') bare = false; // deno run -, bun run -
     }
   }
   return bare;
 }
-const FED_RE = /(?:^|[^|])\|(?!\|)|<</; // a pipe, a here-document or a here-string
+const FED_RE = /(?:^|[^|])\|(?!\|)|<<|<\(/; // a pipe, a here-document, a here-string or a process substitution
 const CODE_WORD_RE = /[^\s'"`$(){};|&<>=,]+/g;
 /* What code adds to the home folder, from the word at k: the rest of a path as one word, or its parts as up to four words.
-   A folder with another part after it is not judged alone: join(homedir(), '.config', 'app') is not the whole of ~/.config. */
+   A folder with another part after it is not judged alone: join(homedir(), '.config', 'app') is not the whole of ~/.config. That
+   folder is never judged alone: ordinary code asks for it all the time, and what is protected in it has a name of its own. */
 function pathsAfterHome(tokens, k, word, namesHome, code) {
-  if (/^\/\.[A-Za-z]/.test(word)) return [word];
-  if (/^HOME\/./.test(word)) return [word.slice(4)]; // $HOME/.zn/config.json
-  if (!namesHome || !/^\.[A-Za-z]/.test(word)) return [];
-  const out = [`/${word}`];
+  const whole = /^(?:HOME|%s)?(\/\.[A-Za-z].*)/.exec(word); // $HOME/.zn/config.json, '%s/.zn/config.json' % home
+  const isConfig = /^\/?\.config\/?$/i.test(whole ? whole[1] : word);
+  if (whole && !isConfig) return [whole[1]];
+  if (/^HOME\/./.test(word) && !whole) return [word.slice(4)];
+  if (!namesHome || !(whole || /^\.[A-Za-z]/.test(word))) return [];
+  const start = tokens[k].index;
+  // A name stands at the start of a string. p.parse_args().config, ",".join(x) and "a b .config" name no path.
+  if (!whole && (!/(?:['"`]|\bq[qw]?[({])$/.test(code.slice(Math.max(0, start - 4), start)) || code[start + word.length] === '(')) return [];
+  const out = [whole ? whole[1].replace(/\/$/, '') : `/${word.replace(/\/$/, '')}`];
   for (let n = k + 1; n < tokens.length && n < k + 12 && out.length < 4; n++) {
     const part = tokens[n][0].replace(/\\+$/, '');
-    if (part && part !== '/') out.push(`${out[out.length - 1]}/${part}`);
+    if (part && !/^[/+.]$/.test(part)) out.push(`${out[out.length - 1]}/${part}`);
+    if (/^\.[A-Za-z]/.test(part)) break; // a file whose name starts with a dot, or the next name of a list, which is read on its own
   }
-  const end = tokens[k].index + word.length;
-  return /^[\\'"]+\s*[,/]\s*[\\'"]+/.test(code.slice(end, end + 40)) ? out.slice(1) : out;
+  const end = start + word.length;
+  return isConfig || /^[\\'"]+\s*[,/]\s*[\\'"]+/.test(code.slice(end, end + 40)) ? out.slice(1) : out;
 }
 /* The files that the program text of awk or sed opens by itself: getline < "file", print > "file", system("cat file"), w file. */
 function programTextFiles(w) {

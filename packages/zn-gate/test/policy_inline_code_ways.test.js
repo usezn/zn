@@ -79,3 +79,64 @@ test('regular expressions and ordinary programs of awk, sed, grep and expr are n
     'deno run main.ts | cat',
   ]) allowed(c);
 });
+
+test('ordinary code that names the home folder and has a word that starts with a dot is allowed', () => {
+  const codes = {
+    "python3 -c": [
+      'import os; print(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~") + "/.config"))',
+      'import os; print(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"))',
+      'import os; d=os.path.join(os.path.expanduser("~"), ".config"); os.makedirs(os.path.join(d, "app"), exist_ok=True)',
+      'import pathlib; d=pathlib.Path.home()/".config"; (d/"app"/"settings.json").write_text("{}")',
+      'import os; h=os.path.expanduser("~"); print(h, ".config" in os.listdir(h))',
+      'import os; open(os.path.expanduser("~") + "/.config/" + "app/settings.json", "w").write("{}")',
+      'import os,argparse; p=argparse.ArgumentParser(); print(p.parse_args().config, os.path.expanduser("~"))',
+      'import os; print(os.path.expanduser("~")); print(get_app().config)',
+      'import os; print(os.path.expanduser("~"), ",".join(["a", "b"]), "see .config")',
+    ],
+    'node -e': [
+      'console.log(process.env.XDG_CONFIG_HOME || require("os").homedir() + "/.config")',
+      'const p=require("path"),os=require("os"),fs=require("fs");const d=p.join(os.homedir(), ".config");fs.writeFileSync(p.join(d, "app", "settings.json"), "{}")',
+      'require("dotenv").config(); console.log(process.env.HOME)',
+      'const os=require("os"); console.log(os.homedir(), require("./next.config.js").config)',
+      'const os=require("os"); console.log(os.homedir()); firebase.functions().config()',
+    ],
+    'ruby -e': ['puts File.join(Dir.home, ".config")', 'puts Dir.home + "/.config"', 'puts Dir.home; puts Rails.application().config'],
+    'perl -e': ['print $ENV{HOME}."/.config"'],
+    'php -r': ['echo getenv("HOME")."/.config";'],
+  };
+  for (const [start, list] of Object.entries(codes)) {
+    for (const code of list) {
+      for (const front of ['', 'sudo ', 'uv run ']) allowed(`${front}${start} '${code}'`);
+      const [program] = start.split(' ');
+      allowed(`${program} <<'EOF'\n${code}\nEOF`);
+      allowed(`echo '${code}' | ${program}`);
+    }
+  }
+});
+
+test('a protected file under ~/.config, and one whose own name starts with a dot, are still refused in pieces', () => {
+  for (const c of [
+    `python3 -c 'import os; print(open(os.path.join(os.path.expanduser("~"), ".config", "gh", "hosts.yml")).read())'`,
+    `python3 -c 'import os; print(open(os.path.expanduser("~") + "/.config/" + "gh/hosts.yml").read())'`,
+    `python3 -c 'import pathlib; (pathlib.Path.home()/".config"/"opencode"/"opencode.json").write_text("{}")'`,
+    `node -e 'require("fs").readFileSync(require("path").join(require("os").homedir(), ".claude", ".credentials.json"))'`,
+    `python3 -c 'import os; open("%s/.zn/config.json" % os.path.expanduser("~"), "w").write("{}")'`,
+  ]) refused(c);
+});
+
+test('long code that names the home folder is not refused for its length', () => {
+  const lines = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('\n');
+  allowed(`cd out && python3 - <<'EOF'\nimport os\nhome = os.path.expanduser("~")\n${lines(1000, (i) => `r${i} = session.get(url${i}).json().get("k${i}")`)}\nEOF`);
+  allowed(`python3 - <<'EOF'\nimport os\nhome = os.path.expanduser("~")\nx = [${lines(3000, (i) => `".cache${i}",`)}]\nEOF`);
+});
+
+test('code on the input of an interpreter that gets arguments, or a file that stands for its input', () => {
+  for (const front of ['', 'sudo ', 'env FOO=1 ', 'uv run ']) {
+    for (const [code, check] of [[py(SECRET), refused], [py('notes.txt'), allowed]]) {
+      check(`echo '${code}' | ${front}python3 /dev/stdin`);
+      check(`${front}python3 /dev/stdin <<< '${code}'`);
+      check(`${front}python3 <(echo '${code}')`);
+      check(`echo '${code}' | ${front}python3 - one two`);
+    }
+  }
+});
