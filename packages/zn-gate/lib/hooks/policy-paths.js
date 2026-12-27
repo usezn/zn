@@ -61,7 +61,8 @@ function expandHome(p, home) {
 }
 
 function slash(p) {
-  return String(p).replace(/\\/g, '/');
+  const s = String(p);
+  return s.includes('\\') ? s.replace(/\\/g, '/') : s;
 }
 
 // Windows long-path and device-path forms name the same file as the plain path: \\?\C:\x and \\.\C:\x are C:\x, and

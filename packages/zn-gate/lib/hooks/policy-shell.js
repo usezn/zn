@@ -1011,8 +1011,12 @@ const TOO_NESTED_MESSAGE = 'zn: this command nests shell code (sh -c "sh -c ..."
 const SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'fish', 'csh', 'tcsh', 'rbash']);
 const SHELL_C_FLAG_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
 
+// Called several times for each word of a command, so it makes no list of the parts.
 function programName(text) {
-  return String(text).replace(/^\(+/, '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+  let s = String(text);
+  if (s.charCodeAt(0) === 40) s = s.replace(/^\(+/, '');
+  s = s.slice(Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')) + 1).toLowerCase();
+  return s.endsWith('.exe') ? s.slice(0, -4) : s;
 }
 
 // Shells, PowerShell and cmd: when a wrapper chain does not resolve, the first of these words followed by code still counts.

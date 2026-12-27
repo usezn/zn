@@ -42,27 +42,29 @@ function ofEnvOrGit(words, own = false) {
   return words.map((x) => {
     if (x.seq !== seq) { seq = x.seq; next = xargs = inside = false; }
     const text = String(x.text);
-    const isIt = /^(?:env|git)$/i.test(text.split('/').pop());
+    const name = text.slice(text.lastIndexOf('/') + 1);
+    const isIt = /^(?:env|git)$/i.test(name);
     if ((next || xargs) && isIt) inside = !own;
     else if (/^\\?;$/.test(text)) inside = false;
     next = /^-(?:exec|ok)(?:dir)?$/.test(text);
-    if (/^xargs$/i.test(text.split('/').pop())) xargs = true;
+    if (/^xargs$/i.test(name)) xargs = true;
     return inside || /^(?:env|git)$/i.test(bareHead(x.head));
   });
 }
 
+const CHDIR_OPTION_RE = /^(?:-C|--chdir(?:=.*)?)$/;
 /* The words of the command that stand after a cd (or pushd, popd, env -C, git -C), as seq + text keys. */
 function wordsAfterCd(readings) {
   const keys = new Set();
   for (const words of readings) {
     let seen = false;
-    const elsewhere = ofEnvOrGit(words);
+    const elsewhere = words.some((x) => CHDIR_OPTION_RE.test(String(x.text))) ? ofEnvOrGit(words) : [];
     for (let k = 0; k < words.length; k++) {
       const x = words[k];
       if ((seen || x.afterCd) && typeof x.text === 'string') keys.add(x.seq + ':' + x.text);
       const word = String(x.text).replace(/^[({]+/, '').toLowerCase();
       if (CD_CMDS.has(word) || word === 'popd' || word === 'pop-location') seen = true;
-      else if (elsewhere[k] && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
+      else if (elsewhere[k] && CHDIR_OPTION_RE.test(String(x.text))) seen = true;
     }
   }
   return keys;
@@ -2053,7 +2055,10 @@ function bashDenialText(cmd, opts = {}) {
     // A * in it is code or a regular expression there, not a pattern of the shell.
     const joined = new Set();
     for (const r of runsCode && /['"]{2}|\\/.test(text) ? readings.slice(0, 2) : []) for (const w of r) if (typeof w.text === 'string' && /['"(\s]/.test(w.text)) joined.add(w.text);
-    for (const code of joined) readCode(code, false);
+    // Code that stands in the text as it is was read above, word for word. It is read again
+    // only next to a cd, the home folder or a word that was set aside.
+    const placeCounts = afterCd || accounted.size > 0 || CODE_HOME_RE.test(text) || words.some((w) => CD_CMDS.has(bareHead(w.head).toLowerCase()));
+    for (const code of joined) if (placeCounts || !standsIn(text, code)) readCode(code, false);
     words.push(...split);
     readings.push(split);
   }
@@ -3444,6 +3449,13 @@ function codeBehindProgram(words, fed) {
 }
 const FED_RE = /(?:^|[^|])\|(?!\|)|<<|<\(/; // a pipe, a here-document, a here-string or a process substitution
 const CODE_WORD_RE = /[^\s'"`$(){};|&<>=,]+/g;
+/* Whether the code is a part of the text that starts and ends where a word of CODE_WORD_RE can start and end. */
+function standsIn(text, code) {
+  const at = text.indexOf(code);
+  if (at < 0) return false;
+  const edge = (c) => c === '' || /[\s'"`$(){};|&<>=,]/.test(c);
+  return edge(text.charAt(at - 1)) && edge(text.charAt(at + code.length));
+}
 /* What code adds to the home folder, from the word at k: the rest of a path as one word, or its parts as up to four words.
    A folder with another part after it is not judged alone: join(homedir(), '.config', 'app') is not the whole of ~/.config. That
    folder is never judged alone: ordinary code asks for it all the time, and what is protected in it has a name of its own. */
@@ -3542,7 +3554,8 @@ function withoutShareDollar(target, env) {
 }
 
 function bareHead(h) {
-  return String(h || '').replace(/^\(+/, '');
+  const s = String(h || '');
+  return s.charCodeAt(0) === 40 ? s.replace(/^\(+/, '') : s;
 }
 
 /* The directories a relative path in the command may be read from: the working directory and every place a cd in it
