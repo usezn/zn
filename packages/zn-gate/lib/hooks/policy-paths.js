@@ -748,6 +748,28 @@ function namesOnDisk(pattern, base, budget, foldersOnly = false) {
   return found;
 }
 
+const LOOKS_BEFORE_LIST = 32;
+const LISTED_MAX = 5000;
+const PLAIN_NAME_RE = /^[\w-]+(?:\.[\w-]+)*$/;
+
+/**
+ * True when the folder surely has nothing called `name`. After 32 names of one folder it is listed once, so that code with thousands of
+ * words does not ask a slow disk for each of them. Only plain ASCII names are read from the list, without letter case. For any other name,
+ * and in a folder that cannot be listed, is very long or holds names that are not ASCII, the disk is asked for the name itself.
+ */
+function notListed(bases, dir, name) {
+  if (!bases.looks) bases.looks = new Map();
+  let at = bases.looks.get(dir);
+  if (!at) bases.looks.set(dir, at = { asked: 0, names: null });
+  if (++at.asked === LOOKS_BEFORE_LIST + 1) {
+    try {
+      const all = fs.readdirSync(dir);
+      if (all.length <= LISTED_MAX && all.every((n) => /^[\x20-\x7e]*$/.test(n))) at.names = new Set(all.map((n) => n.toLowerCase()));
+    } catch (e) { if (e && e.code === 'ENOENT') at.names = new Set(); }
+  }
+  return at.names !== null && PLAIN_NAME_RE.test(name) && !at.names.has(name.toLowerCase());
+}
+
 /**
  * The full paths a relative name stands for after a cd of the command, when a link is on the way: such a name says nothing about the
  * file it opens, so it is judged as if that path was typed. A cd that cannot be followed may lead to the home folder.
@@ -776,6 +798,7 @@ function linkedAfterCd(text, opts, inCode = false) {
     for (const name of names) {
       if (quick && !/[\\/*?[]/.test(name)) {
         if (overBudget(opts.budget, 1 / 32)) return out;
+        if (notListed(bases, b, name)) continue;
         try { if (!fs.lstatSync(path.join(b, name), { throwIfNoEntry: false })) continue; } catch (_) { continue; } // too long for a name
       }
       if (overBudget(opts.budget, 1)) return out;

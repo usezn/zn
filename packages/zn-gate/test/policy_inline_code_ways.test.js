@@ -141,3 +141,32 @@ test('code on the input of an interpreter that gets arguments, or a file that st
     }
   }
 });
+
+test('long code after a cd lists the folder once and asks the disk for few of its words', () => {
+  const fs = require('node:fs');
+  const words = Array.from({ length: 1000 }, (_, i) => `r${i} = session.get(url${i}).json().get("k${i}")`).join('\n');
+  const { lstatSync } = fs;
+  let asked = 0;
+  fs.lstatSync = function (...a) { asked++; return lstatSync.apply(this, a); };
+  try { allowed(`cd out && python3 - <<'EOF'\nimport os\nhome = os.path.expanduser("~")\n${words}\nEOF`); } finally { fs.lstatSync = lstatSync; }
+  assert.ok(asked < 200, `${asked} questions`);
+});
+
+test('a link in the folder of a cd is found after hundreds of other words, whatever its letter case or alphabet', { skip: process.platform === 'win32' && 'links need rights there' }, () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'zn-long-')));
+  try {
+    const out = path.join(home, 'proj', 'out');
+    fs.mkdirSync(out, { recursive: true });
+    fs.mkdirSync(path.join(home, '.aws'));
+    fs.writeFileSync(path.join(home, '.aws', 'credentials'), 'fake');
+    const ask = (name) => bashDenial(`cd out && python3 - <<'EOF'\n${Array.from({ length: 300 }, (_, i) => `r${i} = "w${i}"`).join('\n')}\nprint(open("${name}").read())\nEOF`, { home, cwd: path.join(home, 'proj') });
+    for (const name of ['plain', 'data.txt', 'Mixed', 'na\u00efve']) {
+      fs.symlinkSync(path.join(home, '.aws', 'credentials'), path.join(out, name));
+      assert.ok(ask(name), `let through: ${name}`);
+      fs.unlinkSync(path.join(out, name));
+      assert.strictEqual(ask(name), null, `refused without the link: ${name}`);
+    }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
