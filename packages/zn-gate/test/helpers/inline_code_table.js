@@ -6,7 +6,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const HOME = '/home/u';
+// On macOS /home belongs to the automounter, and each question about a path below it is slow: homes are in /Users there.
+const HOME = process.platform === 'darwin' ? '/Users/u' : '/home/u';
 
 const FILES = {
   dotenv: '.env',
@@ -117,4 +118,20 @@ function cells(files = FILES, whole = true) {
   return out;
 }
 
-module.exports = { HOME, FILES, FRONTS, cells };
+/** A fixed part of the cells: each interpreter, with each way to quote, each file and each spelling of the home folder, once. The
+ *  operation and the program in front take turns, so all of them are there too. The same cells every time. */
+function sample(list) {
+  const groups = new Map();
+  for (const c of list) {
+    const key = JSON.stringify([c.interpreter, c.quotes, c.file, c.spelling]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  // 7 has no factor in common with the sizes of the groups (6 operations, by 2 or 6 fronts), so the turns reach every cell of a group.
+  return [...groups.values()].map((g, i) => g[(i * 7) % g.length]);
+}
+
+/** The cells the suite asks on this system: every one on Linux, the fixed part on macOS and Windows, where the disk is slower. */
+const cellsHere = (files) => (process.platform === 'linux' ? cells(files, false) : sample(cells(files, false)));
+
+module.exports = { HOME, FILES, FRONTS, cells, sample, cellsHere };

@@ -6,7 +6,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 // As the hooks ask: no home folder given, so it is the one of the account.
-const HOME = '/home/u';
+const { HOME } = require('./helpers/inline_code_table');
 process.env.HOME = HOME;
 process.env.USERPROFILE = HOME;
 const { bashDenial } = require('../lib/hooks/policy');
