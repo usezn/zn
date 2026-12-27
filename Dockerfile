@@ -19,7 +19,7 @@
 
 # --- Stage 1: build ----------------------------------------------------------
 # Base images are pinned by multi-arch index digest; Dependabot (docker) updates the digests.
-FROM rust:1-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS builder
+FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 
 # Pinned protoc (matches the version the project is verified against).
 # candle-onnx's build script (prost-build) compiles the ONNX protobuf schema;
