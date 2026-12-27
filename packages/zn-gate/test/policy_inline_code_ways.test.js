@@ -146,10 +146,12 @@ test('long code after a cd lists the folder once and asks the disk for few of it
   const fs = require('node:fs');
   const words = Array.from({ length: 1000 }, (_, i) => `r${i} = session.get(url${i}).json().get("k${i}")`).join('\n');
   const { lstatSync } = fs;
-  let asked = 0;
-  fs.lstatSync = function (...a) { asked++; return lstatSync.apply(this, a); };
-  try { allowed(`cd out && python3 - <<'EOF'\nimport os\nhome = os.path.expanduser("~")\n${words}\nEOF`); } finally { fs.lstatSync = lstatSync; }
-  assert.ok(asked < 200, `${asked} questions`);
+  for (const folder of ['out', '"$OUT"']) {
+    let asked = 0;
+    fs.lstatSync = function (...a) { asked++; return lstatSync.apply(this, a); };
+    try { allowed(`cd ${folder} && python3 - <<'EOF'\nimport os\nhome = os.path.expanduser("~")\n${words}\nEOF`); } finally { fs.lstatSync = lstatSync; }
+    assert.ok(asked < 200, `${folder}: ${asked} questions`);
+  }
 });
 
 test('a link in the folder of a cd is found after hundreds of other words, whatever its letter case or alphabet', { skip: process.platform === 'win32' && 'links need rights there' }, () => {
@@ -162,6 +164,12 @@ test('a link in the folder of a cd is found after hundreds of other words, whate
     fs.mkdirSync(path.join(home, '.aws'));
     fs.writeFileSync(path.join(home, '.aws', 'credentials'), 'fake');
     const ask = (name) => bashDenial(`cd out && python3 - <<'EOF'\n${Array.from({ length: 300 }, (_, i) => `r${i} = "w${i}"`).join('\n')}\nprint(open("${name}").read())\nEOF`, { home, cwd: path.join(home, 'proj') });
+    fs.mkdirSync(path.join(home, '.claude'));
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}');
+    fs.symlinkSync(path.join(home, '.claude', 'settings.json'), path.join(home, 'proj', 'inner'));
+    const unknown = (name) => bashDenial(`cd "$OUT" && python3 - <<'EOF'\n${Array.from({ length: 300 }, (_, i) => `r${i} = "w${i}"`).join('\n')}\nopen("${name}", "w").write("{}")\nEOF`, { home, cwd: path.join(home, 'proj') });
+    assert.ok(unknown('inner'), 'a link to the settings of an agent, after a cd that zn cannot follow');
+    assert.strictEqual(unknown('other'), null);
     for (const name of ['plain', 'data.txt', 'Mixed', 'na\u00efve']) {
       fs.symlinkSync(path.join(home, '.aws', 'credentials'), path.join(out, name));
       assert.ok(ask(name), `let through: ${name}`);

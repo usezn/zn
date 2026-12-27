@@ -1,6 +1,6 @@
 {
   "version_const": "POLICY_RULES_VERSION",
-  "version": "2026-12-27.7",
+  "version": "2026-12-27.8",
   "ids": [
     "INSTRUCTION_FILE_NAMES",
     "SHELL_SCAN_CAP",
@@ -45,8 +45,8 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "7bee9a132f1efe0f9a02f0d30fef49d3aa5ff4b12e46f4fe703fef60a4508208",
-    "lib/hooks/policy-paths.js": "f43b71c81f8dedf6d20e06ee806c6ecef11967d101d2c1608ba6500a63c702e0",
+    "lib/hooks/policy.js": "62e57b5e85d2ed0ad4894cda5e5e05ffeb6b659de4149ff88c76542c158360d1",
+    "lib/hooks/policy-paths.js": "f2e42ecac55b7af09c4adb7bc67cedf56639ae64ad5886d498870dc445150fa6",
     "lib/hooks/policy-shell.js": "f03b42bf29cb97c27712f38ca336636d7aae09337b30a32fb0b30b8c4c21b0de",
     "lib/hooks/policy-commands.js": "483033ca9c8040993eb0aa3636d241122e74dc6edb3b84d890709cf0172487a9",
     "lib/hooks/find-reach.js": "506f71a9f2d32b70ccb1a63fab5ceea6abcd6c415fcc1cbd49197746fc86e3aa",

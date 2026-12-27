@@ -816,7 +816,7 @@ function linkedAfterCd(text, opts, inCode = false) {
 
 /**
  * A name written after a cd that zn cannot follow: the links with that name in the folders zn knows (the project, the home folder and the folders
- * of the command) that lead to the settings of zn or of an agent. Only the name is looked up there; no folder is listed.
+ * of the command) that lead to the settings of zn or of an agent. Only the name is looked up there; a folder asked for many names is listed once.
  */
 function settingsLinksNamed(text, opts) {
   const bases = opts.cdBases;
@@ -827,6 +827,7 @@ function settingsLinksNamed(text, opts) {
   if (!name || name === '..') return out;
   for (const b of new Set([cwd, projectRootOf(cwd), opts.home || os.homedir(), ...bases.dirs])) {
     if (!b || leadsFar(b) !== null) continue;
+    if (notListed(bases, b, name)) continue;
     if (overBudget(opts.budget, 1)) break;
     const p = joinTyped(b, name);
     try { if (!fs.lstatSync(p).isSymbolicLink()) continue; } catch (_) { continue; }
