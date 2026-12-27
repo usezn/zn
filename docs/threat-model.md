@@ -102,8 +102,8 @@ Code given to an interpreter on the command line is judged by the file names in 
 when the code comes on standard input or in a here-document, and when another program such as
 `sudo`, `env` or `uv run` starts the interpreter. Not seen: a name that the code puts together from
 pieces or decodes while it runs, or gets from outside its text (an argument, the environment, a
-file); what the code does with the whole of `~/.config`, when it writes the home folder and
-`.config` apart; code that is first written to a file and run
+file); what the code does with the whole of `~/.config`, unless it writes that path as
+`~/.config` in one word; code that is first written to a file and run
 later; an interpreter that zn does not know by name; and code that a program fetches. The check
 reads the names and not what the code does with them, so code that only prints the name of a
 protected file can be refused too.
