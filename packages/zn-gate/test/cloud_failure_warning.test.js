@@ -50,6 +50,16 @@ async function run(t, url, options = {}) {
   return { r, warnings };
 }
 
+test('an account with no paid plan (402) is told so, not to try again later', async (t) => {
+  const g = await server((req, res) => { req.resume(); req.on('end', () => { res.statusCode = 402; res.end('{}'); }); });
+  t.after(() => closeServer(g.srv));
+  const { r, warnings } = await run(t, g.url);
+  assert.strictEqual(r.mode, 'oss-local');
+  assert.strictEqual(r.fallback, true);
+  assert.deepStrictEqual(warnings, ['[zn-gate] Warning: Cloud gate error (Gateway responded with HTTP 402: {}). ' +
+    'The account of this API key has no paid plan, and the cloud check needs one: see usezn.com/pricing.' + TAIL]);
+});
+
 test('a 401 answer says the key was not accepted and that only local rules were used', async (t) => {
   const g = await server((req, res) => { req.resume(); req.on('end', () => { res.statusCode = 401; res.end('no'); }); });
   t.after(() => closeServer(g.srv));

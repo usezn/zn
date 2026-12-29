@@ -168,6 +168,8 @@ async function connect(args, io) {
     + 'Connecting turns on an extra check: when you or your agent use the\n'
     + 'analyze_prompt tool, the text (with secrets hidden first) is also checked by\n'
     + 'usezn.com. Hooks and file/secret protection stay local and never use it.\n'
+    + 'It needs an account with a paid plan (https://usezn.com/pricing): without one, every\n'
+    + 'text is still checked on your computer only.\n'
     + 'The key is kept in ' + STORE_WORDS[store] + ', never in a plain file.\n\n');
   if (!(await c.tty.confirm('Continue?', c.ttyIo))) {
     c.out('Nothing changed. zn-gate stays fully local.\n');
@@ -176,7 +178,7 @@ async function connect(args, io) {
 
   c.out('\nOpening ' + CONNECT_URL + ' in your browser...\n');
   if (!c.openBrowser(CONNECT_URL)) c.out('Could not open a browser. Open this address yourself:\n  ' + CONNECT_URL + '\n');
-  c.out('Create a free account (or log in), create an analysis-only API key, and paste it here.\n');
+  c.out('Log in (or create an account), create an analysis-only API key, and paste it here.\n');
 
   let key;
   try { key = (await c.tty.readHidden('API key (hidden): ', c.ttyIo)).trim(); } catch (e) {

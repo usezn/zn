@@ -8,11 +8,13 @@ npx -y zn-gate connect
 
 zn-gate works fully on your computer, needs no account and sends nothing. This command is optional. It adds one thing: when you or your agent use the `analyze_prompt` tool (or `zn-gate analyze`), the text, with detected secrets hidden first, is also checked by the Galvanize 3.2 classifier at usezn.com. Hooks, file and secret protection, the shield and every other command stay local and never use it.
 
+The cloud check needs an account with a [paid plan](https://usezn.com/pricing/). With an account that has no plan you can connect, but usezn.com does not check the text: it is checked on your computer only, and the answer says `fallback: true`.
+
 ## What `zn-gate connect` does
 
 1. It only runs in a terminal you are typing in. If an AI agent started it, or there is no terminal, it refuses. If you are already connected, it says so and changes nothing (use `--reconnect` to replace the key).
 2. It tells you what will change and asks you to confirm.
-3. It opens <https://usezn.com/connect/> in your browser. Create a free account (or log in) and create an analysis-only API key there (the connect page does this for you).
+3. It opens <https://usezn.com/connect/> in your browser. Log in (or create an account) and create an analysis-only API key there (the connect page does this for you).
 4. Back in the terminal, paste the key at the hidden prompt. Nothing you type is shown, and the key is never taken from the command line or an environment variable.
 5. It checks the key once with <https://api.usezn.com>. Only the key is sent, as a request header, to that one address, over a verified TLS connection.
    - It accepts only a key limited to analyzing text. Such a key cannot read your usage, list, create or revoke keys, or use the dashboard, so a leaked copy can do little.
