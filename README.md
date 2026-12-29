@@ -296,11 +296,11 @@ Where zn-gate sits in a tool call, as an MCP server or as the `shield` proxy aro
 
 ## What the cloud adds for teams
 
-Everything above runs locally, for free, with no account. The optional cloud at [usezn.com](https://usezn.com) is for teams that need a shared record of what their agents did:
+Everything above runs locally, for free, with no account. The optional cloud at [usezn.com](https://usezn.com) needs a [paid plan](https://usezn.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=pricing) and is for teams that need a shared record of what their agents did:
 
 - **Audit and traceability:** an evidence dashboard with the metadata of each cloud decision (verdict, rule, score, latency), 90-day retention and CSV/JSONL export.
 - **A larger detection model** for prompts, when you opt in (`ZN_CLOUD=1`).
-- **Team controls** (shared policies, organization-level audit): in progress.
+- **Team controls** (shared policies, organization-level audit), on the Team plan: see [docs/team.md](docs/team.md).
 
 By default nothing is sent. If you set `ZN_CLOUD=1` and an API key, run `zn-gate connect`, or use the API key option of the Claude Code plugin, `analyze` sends the prompt text after removing the secrets zn-gate detects locally: personal data is not removed on this path, and a secret it does not detect would be sent with the text. The dashboard keeps the metadata of each cloud decision. Tool-call arguments are never sent. Tool output is sent in one case only: if you ran `zn-gate connect` and also set `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json` (off by default, also if you already connected), the Claude Code hook sends a capped sample of web, MCP and shell results; otherwise nothing from tool output is sent (see [What leaves your machine](#what-leaves-your-machine)). If the cloud call fails (no connection, a timeout, an error from the service, or a saved key that cannot be read), the prompt is checked by the local rules alone and the result says `fallback: true`. The check does not fail closed: a prompt the local rules allow goes through.
 
@@ -347,7 +347,7 @@ We only publish numbers we can reproduce, with the method next to them.
 | Variable | Default | Effect |
 |---|---|---|
 | `ZN_CLOUD` | off | `1` lets prompt analysis also query the cloud classifier. Requires `ZN_API_KEY`. |
-| `ZN_API_KEY` | unset | API key from [usezn.com/dashboard](https://usezn.com/dashboard/). No effect without `ZN_CLOUD=1`. |
+| `ZN_API_KEY` | unset | API key from [usezn.com/dashboard](https://usezn.com/dashboard/). The cloud check needs a paid plan. No effect without `ZN_CLOUD=1`. |
 | `ZN_LOCAL_ONLY` | unset | `true` forces local-only, even with `ZN_CLOUD=1`, and nothing is sent to zn cloud (no shared usage counts, no `zn team` traffic, no `connect`, and `disconnect` only with `--no-revoke`). The one call it does not block is `zn-gate scan --package`, which you run yourself and which reads the public npm registry. Each process reads the switch from its own environment: a vault that is already unlocked keeps the setting it started with, so lock and unlock it again with the switch set to stop its background team sync. |
 | `ZN_STAGE` / `ZN_API_URL` | `v30` | Cloud endpoint selection. |
 

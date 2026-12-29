@@ -226,6 +226,9 @@ test('connect stores the key in the keychain, verifies it against the fixed host
     assert.ok(!h.text().includes(key));
     assert.match(h.out.join(''), new RegExp('Key: \\.\\.\\.' + key.slice(-4)));
     assert.match(h.out.join(''), /Cloud check is ON for analyze_prompt/);
+    // the person hears about the plan before the browser opens
+    assert.match(h.out.join('').split('Opening')[0], /needs an account with a paid plan/);
+    assert.ok(!/free account/i.test(h.text()));
     assert.match(h.out.join(''), /Key scope: analyze only/);
     // the browser got the agreed URL
     assert.deepEqual(h.opened, ['https://usezn.com/connect?source=cli&utm_source=cli']);

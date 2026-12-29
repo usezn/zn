@@ -20,6 +20,7 @@ def _http(code):
 CASES = [
     (_http(401), "did not accept the API key"),
     (_http(403), "did not accept the API key"),
+    (_http(402), "has no active paid plan"),
     (_http(500), "HTTP 500"),
     (TimeoutError("timed out"), "took too long"),
     (urllib.error.URLError(TimeoutError("timed out")), "took too long"),
