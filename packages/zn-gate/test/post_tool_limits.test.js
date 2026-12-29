@@ -66,6 +66,15 @@ for (const [name, a] of Object.entries(AGENTS)) {
     assert.match(a.seen(r.output), NOTICE);
   });
 
+  test(name + ': the deadline passes while the text is scanned: the output is withheld, not passed on', async () => {
+    const slow = { ...fakeEngine, scanAsync: async (text, ctx) => { await new Promise((resolve) => setTimeout(resolve, 1000)); return fakeEngine.scan(text, ctx); } };
+    const r = await handle(name, a.event('x ' + LAST_KEY), { engine: slow, postDeadlineMs: 100 });
+    assert.equal(r.decision.decision, 'allow');
+    assert.equal(r.decision.abandoned, true);
+    assert.ok(!JSON.stringify(r.output).includes(LAST_KEY));
+    assert.match(a.seen(r.output), NOTICE);
+  });
+
   test(name + ': an output over the character limit is withheld, a small one next to it is kept', async () => {
     const r = await handle(name, a.event('x'.repeat(500) + ' ' + LAST_KEY), { postScanCap: 100 });
     assert.equal(r.decision.decision, 'allow');
