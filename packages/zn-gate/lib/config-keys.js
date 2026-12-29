@@ -103,7 +103,8 @@ function closestEnv(name) {
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const word = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : null);
-const show = (v) => JSON.stringify(typeof v === 'string' ? v.slice(0, 40) : v);
+/** A value as a note shows it. A list or an object is not written out: it can be long, or nested deeper than JSON.stringify can go. */
+const show = (v) => (Array.isArray(v) ? 'a list' : v !== null && typeof v === 'object' ? 'an object' : JSON.stringify(typeof v === 'string' ? v.slice(0, 40) : v));
 const didYouMean = (c) => (c ? ' Did you mean "' + c + '"?' : '');
 
 /** Why `value` is not acceptable for `spec`, or null when it is. `where` names the setting. */

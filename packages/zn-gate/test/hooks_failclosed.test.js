@@ -98,6 +98,32 @@ test('an unexpected failure while handling the event is refused, not passed thro
   assert.match(res.stdout, /something went wrong inside the zn hook/);
 });
 
+test('a settings file with a value nested very deep changes no answer', () => {
+  const home = tmpHome({});
+  fs.writeFileSync(path.join(home, '.zn', 'config.json'), '{"hooks":{"strict":' + '['.repeat(50000) + ']'.repeat(50000) + '}}');
+  fs.writeFileSync(path.join(home, '.env'), 'TOKEN=made-up-value-0123456789\n');
+  const res = hook('claude-code', JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', cwd: home, tool_name: 'Bash', tool_input: { command: 'cat .env' } }), home);
+  assert.equal(res.status, 0, res.stderr.slice(-300));
+  assert.match(res.stdout, /"permissionDecision":"deny"/);
+  assert.match(res.stderr, /hooks\.strict must be true or false, not a list/);
+});
+
+test('when the settings cannot even be read because of an error of zn, the call is refused by the exit code each agent blocks on', () => {
+  const home = tmpHome({});
+  const broken = path.join(home, 'broken.js');
+  fs.writeFileSync(broken, 'require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'user-config.js')) + ").loadConfigFile = () => { throw new Error('made up'); };\n");
+  for (const [agent, status] of [['claude-code', 2], ['codex', 2], ['cursor', 2], ['copilot', 2], ['zcode', 2], ['antigravity', 0]]) {
+    const res = spawnSync(process.execPath, ['-r', PRELOAD, '-r', broken, RUNNER, agent], {
+      input: '{"hook_event_name":"PreToolUse"', encoding: 'utf8',
+      env: { ...process.env, HOME: home, USERPROFILE: home, ZN_TEST_ACCOUNT_HOME: home, ZN_HOOK_FAIL_MODE: '' },
+    });
+    assert.equal(res.status, status, agent + ': ' + res.stderr.slice(-300));
+    assert.match(res.stderr, /so this was blocked/, agent);
+    assert.doesNotMatch(res.stderr, /made up/, agent);
+    if (agent === 'antigravity') assert.equal(JSON.parse(res.stdout).decision, 'deny');
+  }
+});
+
 test('a readable event is still handled as before', () => {
   const ev = { session_id: 's', transcript_path: '/t', cwd: os.tmpdir(), hook_event_name: 'PreToolUse', model: 'm',
     tool_name: 'Bash', tool_input: { command: 'npm test' } };
