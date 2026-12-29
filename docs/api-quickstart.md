@@ -208,7 +208,8 @@ A path that does not exist returns `404` with `{"message": "Not Found"}` from th
 | 400 | `input_too_long` | `input` is longer than 20,000 characters. | Split the text into shorter parts and send each part. |
 | 400 | `invalid_json` | The body is not valid JSON. | Send the body again as valid JSON. |
 | 401 | `invalid_api_key` | The key is missing, wrong or revoked. | Check `ZN_API_KEY`. If the key was revoked, create a new one on the [connect page](https://usezn.com/connect/). |
-| 402 | `TRIAL_ENDED` | The account has no plan quota and no prepaid credits left to use. | Check your plan, or add credits, on the [pricing page](https://usezn.com/pricing/). Retrying will not help until then. |
+| 402 | `plan_required` | The account has no paid plan. | Choose a plan on the [pricing page](https://usezn.com/pricing/). Retrying will not help until then. |
+| 402 | `TRIAL_ENDED` | The Team subscription of the account is not active: the trial is over or a payment is due. | Activate it in the [dashboard](https://usezn.com/dashboard/). Retrying will not help until then. |
 | 403 | `account_banned` | The account was suspended. Its key gets this answer instead of `401`. | Do not retry. Contact <security@usezn.com> from your account email. |
 | 403 | `model_not_in_plan` | The `model` you asked for is not in your plan. The body lists the models your plan allows in `allowed_models`. | Leave `model` out to use your plan's default model, or pick one from `allowed_models`. |
 | 429 | `rate_limited` | Too many requests for this account in one minute, over the per-minute limit of its plan. The body has `retry_after`, the same number of seconds as the `Retry-After` header. | Wait that many seconds, then send the request again. This is not the monthly quota. |

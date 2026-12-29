@@ -84,10 +84,10 @@ func IsRateLimited(err error) bool {
 	return ok && ae.Status == 429
 }
 
-// IsQuotaExceeded reports whether err means your calls or credits are used
-// up: a 402 answer, or a quota code (MONTHLY_LIMIT_REACHED,
+// IsQuotaExceeded reports whether err means that the account has no active plan
+// or its calls are used up: a 402 answer, or a quota code (MONTHLY_LIMIT_REACHED,
 // INSUFFICIENT_QUOTA, TRIAL_ENDED). Retrying does not help until the quota
-// resets or you add credits.
+// resets or the account has an active paid plan.
 func IsQuotaExceeded(err error) bool {
 	ae, ok := asAPIError(err)
 	if !ok {
