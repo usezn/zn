@@ -48,6 +48,8 @@ To undo it: `zn hooks uninstall codex`.
 
 `zn hooks install codex` writes `hooks.json` in your Codex folder (`~/.codex/`, or the folder that `CODEX_HOME` names; with `--project`, `.codex/hooks.json` in the project). It installs one entry per event: `PreToolUse` (shell commands, patches and MCP calls), `PostToolUse` (scrubs tool output), `PermissionRequest` (deny only), `UserPromptSubmit`, `SessionStart` and `SubagentStart` (context only), and `Stop` (the final-answer review). A user install goes through a small launcher script (`~/.zn/hooks/zn-hook-codex.sh`), so a Node.js that has gone away blocks instead of letting the call run. On Windows the same steps are written inline in each hook command.
 
+From zn-gate 1.19.1 the `PreToolUse` entry has `"onFailure": "block"`: Codex 0.173.0 or later then blocks a tool call when the hook fails or does not answer in time. Older versions ignore it and run the call. If you installed the hooks with an older zn-gate, run `zn hooks install codex` again and approve the hooks with `/hooks`: Codex skips a changed hook until you do.
+
 Optional: to let Codex use the secrets kept in the zn-gate vault, add the `secrets` MCP server to `config.toml` (your own, or the project `.codex/config.toml`); `zn hooks install codex` prints the snippet. Only that server may receive `__ZN_` placeholders.
 
 Per-agent details and how each agent compares: [compat.md](../compat.md).
@@ -56,7 +58,7 @@ Per-agent details and how each agent compares: [compat.md](../compat.md).
 
 Run `npx -y zn-gate check` in your own terminal. It makes a temporary folder with a fake `.env` file, asks the hook to read it, and reports whether it was blocked. Nothing is sent over the network and no setting changes. See [Check that it works](../check.md).
 
-`zn-gate check` shows Codex as protected only when the hook works. It also reports a launcher whose Node.js is gone; Codex as not fully protected when your Codex folder (`hooks.json` or `config.toml`) or the project `.codex` folder holds another `PreToolUse` or `PermissionRequest` hook that is not from zn-gate; and each setting that turns the hooks off (`async`, a `[hooks.state]` entry with `enabled = false`, `[features] hooks = false`, or `allow_managed_hooks_only = true` in the requirements of your organization), with what to change.
+`zn-gate check` shows Codex as protected only when the hook works. It also reports a launcher whose Node.js is gone; Codex as not fully protected when your Codex folder (`hooks.json` or `config.toml`) or the project `.codex` folder holds another `PreToolUse` or `PermissionRequest` hook that is not from zn-gate; a `PreToolUse` entry without `onFailure`; and each setting that turns the hooks off (`async`, a `[hooks.state]` entry with `enabled = false`, `[features] hooks = false`, or `allow_managed_hooks_only = true` in the requirements of your organization), with what to change.
 
 ## Uninstall
 

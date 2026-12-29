@@ -20,10 +20,10 @@ jobs:
           persist-credentials: false
       - name: Scan AI agent prompts and tools
         # Pin the action to a full commit SHA; the comment names the release.
-        uses: usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0
+        uses: usezn/zn@e338ce4e7ea18a39a218dd46253f638f3d20b4c9 # v1.19.1
         with:
-          version: '1.18.0'
-          package-sha256: 'f7c5cc14db99c7b54d8c151afda6ae500a8dc6b3bc6648ea1dd79c2af03412ef'
+          version: '1.19.1'
+          package-sha256: '2aca039fdec4a5e85ece81aab5facc7ed18dcaa75aa1fe725da580b781a12730'
           path: '.'
           fail-on-threat: 'true'
           format: 'github'

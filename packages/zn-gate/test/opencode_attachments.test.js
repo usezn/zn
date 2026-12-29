@@ -87,6 +87,27 @@ test('what zn cannot check is refused, with the reason', async (t) => {
   }
 });
 
+test('a file on another computer is not looked up, also when a link of the project leads there', async (t) => {
+  const p = project(t);
+  const far = process.platform === 'win32' ? 'file://example.invalid/share/notes.txt' : 'file:///net/example.invalid/notes.txt';
+  const asked = [];
+  const real = {};
+  for (const name of ['statSync', 'readFileSync', 'readdirSync']) {
+    real[name] = fs[name];
+    fs[name] = (f, ...more) => { if (/example\.invalid/.test(String(f))) asked.push(name); return real[name](f, ...more); };
+  }
+  try {
+    denied(await p.send({ uri: far }), /another computer/);
+    if (process.platform !== 'win32') {
+      fs.symlinkSync('/net/example.invalid/notes.txt', path.join(p.app, 'far.txt'));
+      denied(await p.send({ uri: pathToFileURL(path.join(p.app, 'far.txt')).href }), /another computer/);
+    }
+  } finally {
+    Object.assign(fs, real);
+  }
+  assert.deepEqual(asked, []);
+});
+
 test('a text is read as text whatever its first bytes say, so an image signature does not hide a secret', async (t) => {
   const p = project(t);
   for (const start of ['GIF89a ', 'BM ', 'RIFFxxxxWEBP ']) denied(await p.send({ uri: data(start + 'key: ' + AWS, 'image/gif') }), /contains a secret/);
