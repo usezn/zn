@@ -126,6 +126,8 @@ The default is local. To keep it that way:
 5. **Do not join a zn Team organization** unless your organization asks you to.
 6. **If you were connected before**, run `npx -y zn-gate disconnect`. It removes the saved key from your computer and turns the cloud check off. Revoke the key on [usezn.com](https://usezn.com/api-keys/) if you do not need it.
 
+**What local-only mode covers.** With `ZN_LOCAL_ONLY=true`, nothing is sent to zn cloud: no cloud check, no shared usage counts, no `zn team` traffic, no `connect`, and `disconnect` only with `--no-revoke`. The one call it does not block is `zn-gate scan --package`, which you run yourself and which reads the public npm registry. Each process reads the switch from its own environment: a vault that is already unlocked keeps the setting it started with, so lock and unlock it again with the switch set to stop its background team sync.
+
 ## What is stored on your computer
 
 zn-gate keeps its files in `~/.zn`, or in the folder named by `ZN_HOME` if you set it.
