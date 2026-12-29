@@ -68,11 +68,9 @@ function modeName(m) {
 }
 
 function configMode(dir) {
-  try {
-    return modeName(JSON.parse(readRegularText(path.join(dir, 'config.json'))).mcpPinning);
-  } catch (_) {
-    return null;
-  }
+  const r = require('./user-config').loadConfigFile(path.join(dir, 'config.json'));
+  // A file that is there and cannot be used gives the strictest mode, as it does for the hooks: it may have asked for it.
+  return r.state === 'corrupt' ? 'block' : modeName(r.data.mcpPinning);
 }
 
 /**

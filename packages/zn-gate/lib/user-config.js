@@ -40,7 +40,7 @@ function message(file, reason) {
 }
 
 /**
- * { state: 'missing' | 'ok' | 'corrupt', data, reason, file }. `data` is {} unless the state is ok. A leading byte
+ * { state: 'missing' | 'ok' | 'corrupt', data, reason, file, text }. `data` is {} and there is no `text` unless the state is ok. A leading byte
  * order mark is allowed (editors on Windows add one).
  */
 function loadConfigFile(file) {
@@ -63,7 +63,7 @@ function loadConfigFile(file) {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
     return { state: 'corrupt', data: {}, reason: 'the file is not a JSON object', file };
   }
-  return { state: 'ok', data, reason: '', file };
+  return { state: 'ok', data, reason: '', file, text: body };
 }
 
 /** The config for a command that will write it back: {} when there is no file, an error when it is unusable. */

@@ -47,7 +47,7 @@ const TOP = {
   hooks: { type: 'object' },
   cloud: { type: 'object' },
   stats: { type: 'object' },
-  mcpPinning: { type: 'enum', values: ['off', 'warn', 'block'], fallback: 'off' },
+  mcpPinning: { type: 'enum', values: ['off', 'warn', 'block'], fallback: 'warn' },
 };
 const NOTICE_KINDS = ['fresh_version', 'no_lockfile'];
 
@@ -208,6 +208,8 @@ function check(cfg, text) {
       }
       const problem = valueProblem('hooks.' + key, spec, v);
       if (problem) notes.push(problem);
+      // "deny " is accepted above, so the readers get it as deny: they compare the whole text.
+      else if (spec.values && typeof v === 'string') hooks[key] = word(v);
       if (spec.type === 'boolOrList' && Array.isArray(v)) {
         destructive = destructive || require('./destructive');
         const DEFAULT_RULES = destructive.DEFAULT_RULES;
@@ -259,29 +261,16 @@ function envNotes(env) {
 
 /**
  * Everything wrong with the account's settings file and the environment, for `zn-gate doctor`: the same notes the hooks
- * say on stderr, plus a file that cannot be read. [] when all is well or there is no file.
+ * say on stderr, plus a file that cannot be used (read as the hooks read it). [] when all is well or there is no file.
  */
 function inspectUserConfig() {
   const path = require('path');
   const stats = require('./stats');
   const out = [];
   const dir = stats.userHome() || stats.znHome();
-  let text = null;
-  // The regular-file reader: a pipe or device at that name is never opened, so doctor cannot hang on it.
-  try { text = readRegularText(path.join(dir, 'config.json')); } catch (err) {
-    if (err && err.code === 'ENOTREG') out.push(SHOWN + ' is not a regular file, so none of its settings apply.');
-    else if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') out.push(SHOWN + ' cannot be read (' + (err.code || 'error') + '), so none of its settings apply.');
-  }
-  if (text !== null && text.trim()) {
-    let parsed;
-    try { parsed = JSON.parse(text); } catch (_) {
-      out.push(SHOWN + ' is not valid JSON (comments and trailing commas are not allowed), so none of its settings apply.');
-    }
-    if (parsed !== undefined) {
-      if (!isObj(parsed)) out.push(SHOWN + ' must hold one JSON object in braces, so none of its settings apply.');
-      else for (const n of check(parsed, text).notes) out.push(SHOWN + ': ' + n);
-    }
-  }
+  const r = require('./user-config').loadConfigFile(path.join(dir, 'config.json'));
+  if (r.state === 'corrupt') out.push(SHOWN + ' cannot be used (' + r.reason + '), so the hooks use their strictest settings until it is fixed.');
+  if (r.state === 'ok') for (const n of check(r.data, r.text).notes) out.push(SHOWN + ': ' + n);
   return out.concat(envNotes(process.env));
 }
 
