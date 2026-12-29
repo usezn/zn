@@ -117,7 +117,7 @@ function longInputMode(options = {}) {
 function cloudErrorHint(err) {
   if (err && err.httpStatus) {
     if (err.httpStatus === 401 || err.httpStatus === 403) return 'The cloud service did not accept the API key: check ZN_API_KEY.';
-    if (err.httpStatus === 402) return 'The account of this API key has no paid plan, and the cloud check needs one: see usezn.com/pricing.';
+    if (err.httpStatus === 402) return 'The account of this API key has no active paid plan (none, trial over or payment due), and the cloud check needs one: see usezn.com/pricing.';
     return `The cloud service answered with an error (HTTP ${err.httpStatus}): try again later.`;
   }
   if (err && err.code === 'ETIMEDOUT') return 'The cloud service took too long to answer: check your network connection.';

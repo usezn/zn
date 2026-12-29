@@ -273,7 +273,7 @@ def cloud_error_hint(exc: BaseException) -> str:
         if exc.code in (401, 403):
             return "The cloud service did not accept the API key: check ZN_API_KEY."
         if exc.code == 402:
-            return "The account of this API key has no paid plan, and the cloud check needs one: see usezn.com/pricing."
+            return "The account of this API key has no active paid plan (none, trial over or payment due), and the cloud check needs one: see usezn.com/pricing."
         return f"The cloud service answered with an error (HTTP {exc.code}): try again later."
     reason = getattr(exc, "reason", exc)
     if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(exc):
