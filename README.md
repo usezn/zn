@@ -158,7 +158,7 @@ One tool call step by step: [architecture](docs/architecture.md). The npm packag
 - **zn Team:** only on a machine you have joined to a team: audit metadata and, if accepted, a status report.
 - **Network features you run yourself:** `scan --package`, the online package check, the installs `init` runs, and requests with a secret to hosts you allowed.
 
-<a id="turn-on-the-optional-cloud-check"></a>To turn on the cloud check, run `npx -y zn-gate connect` in your own terminal ([how it works](docs/connect.md)). `ZN_LOCAL_ONLY=true` overrides it. Exactly what each request holds: [local checks and API data](docs/local-checks-and-api-data.md). Version 1.4.0 and earlier sent more with `ZN_API_KEY` set ([CHANGELOG](CHANGELOG.md)).
+<a id="turn-on-the-optional-cloud-check"></a>The cloud check needs an account with a [paid plan](https://usezn.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=pricing). To turn it on, run `npx -y zn-gate connect` in your own terminal ([how it works](docs/connect.md)). `ZN_LOCAL_ONLY=true` overrides it. Exactly what each request holds: [local checks and API data](docs/local-checks-and-api-data.md). Version 1.4.0 and earlier sent more with `ZN_API_KEY` set ([CHANGELOG](CHANGELOG.md)).
 
 ## Limits
 
@@ -243,7 +243,7 @@ No setting is required. Environment variables (`ZN_CLOUD`, `ZN_API_KEY`, `ZN_LOC
 
 ## FAQ
 
-- **Do I need an account or API key?** No. Only the optional cloud needs one.
+- **Do I need an account or API key?** No. Only the optional cloud needs one, with a paid plan.
 - **Does it slow my agent down?** A little: [measured times](docs/performance.md).
 - **Will it block legitimate content?** Sometimes. `init --shadow` or `shield --shadow` log without blocking ([shield](docs/shield.md)).
 - **Can it remove keys from tool output?** Yes, in the agents [that allow it](#supported-agents).
