@@ -116,7 +116,7 @@ switch {
 case err == nil:
 	// use res
 case zn.IsUnauthorized(err):  // 401: key missing, invalid or revoked
-case zn.IsQuotaExceeded(err): // 402 or a quota code: add credits or wait for the reset
+case zn.IsQuotaExceeded(err): // 402 or a quota code: check the plan, or wait for the monthly reset
 case zn.IsRateLimited(err):   // any 429
 case zn.IsAccountBanned(err): // 403 account_banned: the account is suspended
 case zn.IsInvalidThreshold(err), zn.IsInvalidMode(err): // 400: fix the request

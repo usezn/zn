@@ -8,7 +8,7 @@ npx -y zn-gate connect
 
 zn-gate works fully on your computer, needs no account and sends nothing. This command is optional. It adds one thing: when you or your agent use the `analyze_prompt` tool (or `zn-gate analyze`), the text, with detected secrets hidden first, is also checked by the Galvanize 3.2 classifier at usezn.com. Hooks, file and secret protection, the shield and every other command stay local and never use it.
 
-The cloud check needs an account with a [paid plan](https://usezn.com/pricing/). With an account that has no plan you can connect, but usezn.com does not check the text: it is checked on your computer only, and the answer says `fallback: true`.
+The cloud check needs an account with a [paid plan](https://usezn.com/pricing/). With an account that has no active plan you can connect, but usezn.com does not check the text: it is checked on your computer only, and the answer says `fallback: true`.
 
 ## What `zn-gate connect` does
 

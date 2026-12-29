@@ -85,7 +85,7 @@ The API answers with an error as `*zn.APIError`, which has `Status`, `Code`, `Me
 | Helper | When it is true |
 |---|---|
 | `zn.IsUnauthorized(err)` | The API answered 401: the key is missing, invalid or revoked. |
-| `zn.IsQuotaExceeded(err)` | A 402 answer or a quota code (`MONTHLY_LIMIT_REACHED`, `INSUFFICIENT_QUOTA`, `TRIAL_ENDED`): add credits or wait for the reset. |
+| `zn.IsQuotaExceeded(err)` | A 402 answer or a quota code (`MONTHLY_LIMIT_REACHED`, `INSUFFICIENT_QUOTA`, `TRIAL_ENDED`): the account needs an active paid plan, or its monthly quota is used up. |
 | `zn.IsRateLimited(err)` | Any 429 answer. A monthly limit answer is both rate limited and quota exceeded. |
 
 Other helpers are `zn.IsAccountBanned`, `zn.IsInvalidThreshold` and `zn.IsInvalidMode`. The client does not retry a 400, 401, 402 or 403 answer or a quota answer. It retries a network error, a 429 or a 5xx answer up to 2 times, and honours `Retry-After`. Every retry counts against your plan.
@@ -98,7 +98,7 @@ case err == nil:
 case zn.IsUnauthorized(err):
     // check ZN_API_KEY
 case zn.IsQuotaExceeded(err):
-    // add credits or wait for the monthly reset
+    // check the plan of the account, or wait for the monthly reset
 case zn.IsRateLimited(err):
     // slow down
 }
