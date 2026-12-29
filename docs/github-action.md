@@ -95,7 +95,7 @@ The full description of each input follows.
 | Input | Default | What it does |
 |---|---|---|
 | `mode` | `scan` | `scan`, `audit` or `both`. |
-| `version` | set by the release | Exact `zn-gate` version to install. |
+| `version` | set by the release | Exact `zn-gate` version to install. A `.post` version exists on PyPI only and cannot be audited: with `mode: both` only the scan runs, and `mode: audit` fails. |
 | `path` | `.` | Path to check, relative to the workspace. `audit` needs a directory. |
 | `fail-on-threat` | `true` | Fail the step on findings. `false` reports only. |
 | `allow-partial` | `false` | Scan only: `true` keeps the step green when some files or folders were not read (2 MiB or larger, cannot be read, not a regular file, binary `.key` file). They are still listed. A scan that read no file at all still fails. Needs `zn-gate` 1.14.0 or later: with an older `version` the step stops with an error. |
@@ -103,8 +103,8 @@ The full description of each input follows.
 | `fail-on` | empty | Audit only: lowest severity that fails the step (`low`, `medium`, `high`, `critical`, `none`). When set, it overrides `fail-on-threat` and `severity-threshold`. |
 | `agents` | empty (all) | Audit only: comma-separated agents to audit, as `zn audit --agents` takes them. |
 | `format` | `github` | `github` (inline annotations), `text`, `json` or `sarif`. |
-| `sarif-file` | empty | With `format: sarif`: where to write the file, inside the workspace or the runner temp directory. Empty writes `zn-gate.sarif` in a new directory under the runner temp directory. |
-| `package-sha256` | empty | SHA-256 of the PyPI wheel for `version`. |
+| `sarif-file` | empty | With `format: sarif`: where to write the file, inside the workspace or the runner temp directory, and not a symbolic link or under one. Empty writes `zn-gate.sarif` in a new directory under the runner temp directory. |
+| `package-sha256` | empty | SHA-256 of the PyPI wheel for `version`. Needs Action v1.5.0 or later: older releases ignore it with only a warning, so no hash is checked. |
 | `npm-integrity` | empty | `sha512-...` integrity of the npm tarball for `version`. |
 
 Outputs:
@@ -114,6 +114,18 @@ Outputs:
 | `sarif-file` | Path of the SARIF file (`format: sarif` only); empty if none was written. |
 | `scan-exit-code` | Exit code of the scan: `0` clean, `1` findings, `2` error, `3` no file was read, or a file or folder was not read and `allow-partial` is not `true` (zn-gate 1.14.0 and later); empty if it did not run. The step then fails with its own message and, with `format: sarif`, the report is still written. |
 | `audit-exit-code` | Exit code of the audit: `0` clean, `1` findings at or above the threshold, `2` error; empty if it did not run. |
+
+## What the Action does on the runner
+
+It runs on the runner only and sends nothing anywhere. Packages are installed without running install scripts or build steps (`--only-binary=:all: --no-deps` for the wheel, `--ignore-scripts` for the npm tarball, whose dependencies are bundled) into private directories under the runner temp directory. pip still reads the runner's own pip settings (`PIP_*` environment variables and `pip.conf`), so a mirror or proxy you configure there is used; set `package-sha256` so that the wheel is checked whatever index it comes from (and `npm-integrity` for the npm tarball). With `mode: audit` or `both` the action also sets up Node.js 22 for the rest of the job.
+
+Run it on `pull_request`, never on `pull_request_target`: do not check out untrusted pull-request code in a `pull_request_target` workflow.
+
+With `mode: both` and `format: sarif`, the file holds one SARIF run per check, each with its own category, so code scanning tracks their alerts separately. The step fails with the worse of the two results: an error beats findings. Which audit findings fail the step: `fail-on` if it is set; otherwise none when `fail-on-threat` is `false`; otherwise `severity-threshold`. For the scan, only `fail-on-threat` applies.
+
+The `mode`, `agents`, `fail-on`, `severity-threshold`, `sarif-file` and `npm-integrity` inputs and the `audit-exit-code` output need two things: an Action release of v1.10.0 or later (the ref in `uses:`) and a zn-gate package of 1.6.0 or later (the `version` input). Older releases of the action ignore the inputs they do not have, with only a warning: the step then runs a plain scan, which can pass, and no audit runs.
+
+The scan finds more secret types with each release (1.9.1 added secrets passed as command-line flags and assigned to names such as `password` or `api_key`), so a job that fails on findings can start failing on files that passed before: pin `version` and read the findings before you update it.
 
 ## Reading the result
 
