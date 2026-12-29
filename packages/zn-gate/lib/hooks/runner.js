@@ -3855,6 +3855,16 @@ async function main(args, readText = readStdin) {
 }
 
 /*
+ * The refusal when main itself failed, also while it was refusing: no settings are read, as reading them can be what failed.
+ * Without it Node.js would end with status 1 and no answer, which some agents take as a hook to ignore.
+ */
+function lastRefusal(agentId) {
+  writeAllSync(2, 'zn hook: something went wrong inside the zn hook, so this was blocked. ' + TIMEOUT_STEP + '\n');
+  if (agentId === 'antigravity') writeAllSync(1, JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_FAIL_REASON }));
+  process.exitCode = refusalExitCode(agentId);
+}
+
+/*
  * An internal error while handling a Stop event must never exit 2: Codex and
  * Claude Code read exit 2 on Stop as "keep going", which would send the
  * answer back to the model. Warn the user instead and exit 0 with a
@@ -3990,4 +4000,4 @@ module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, ma
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.
-if (require.main === module) main(process.argv.slice(2));
+if (require.main === module) main(process.argv.slice(2)).catch(() => lastRefusal(process.argv[2]));

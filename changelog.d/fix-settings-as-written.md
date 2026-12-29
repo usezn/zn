@@ -1,0 +1,5 @@
+### Fixed
+- npm: a hook setting written with a space around its value, such as `"egressCheck": "deny "`, was accepted without a note and then not applied: the default was used. It is now the value it names.
+- npm: `mcpPinning` in `~/.zn/config.json` was not read when the file starts with a byte order mark, as some Windows editors write it, or when the file is broken. It is now read in the first case. In the second, changed MCP tools are blocked until the file is fixed, as the hooks already use their strictest settings then.
+- npm: `zn-gate doctor` said that a broken settings file has no effect, and called one with a byte order mark broken. It now says what the hooks do with the file.
+- npm: a list or an object nested very deep as the value of a hook setting made the hook end with an error and no answer. The launchers and the agents block the call then, so nothing passed, but no reason was given. The setting is now ignored with a note, and any other error at that point is an explicit refusal.

@@ -41,7 +41,7 @@ test('doctor names a pipe at ~/.zn/config.json and does not wait on it', posix, 
   assert.equal(r.signal, null, 'the check hung on the pipe');
   assert.equal(r.status, 0, r.stderr);
   const notes = JSON.parse(r.stdout);
-  assert.ok(notes.some((n) => /config\.json is not a regular file/.test(n)), notes.join('\n'));
+  assert.ok(notes.some((n) => /config\.json cannot be used \(it is not a regular file\)/.test(n)), notes.join('\n'));
 });
 
 test('doctor skips a pipe at zn.config.json and does not wait on it', posix, (t) => {
