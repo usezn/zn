@@ -398,10 +398,10 @@ jobs:
           persist-credentials: false
       - name: Scan AI agent prompts and tools
         # Pin the action to a full commit SHA; the comment names the release.
-        uses: usezn/zn@7afaf26124d83ef1327d5287845ed12771bf8523 # v1.19.0
+        uses: usezn/zn@e338ce4e7ea18a39a218dd46253f638f3d20b4c9 # v1.19.1
         with:
-          version: '1.19.0'
-          package-sha256: '139c2998f6da5e59a67d0cd1ddd445e5eb5acd200c1324e7bc4614e4654270d3'
+          version: '1.19.1'
+          package-sha256: '2aca039fdec4a5e85ece81aab5facc7ed18dcaa75aa1fe725da580b781a12730'
           path: '.'
           fail-on-threat: 'true'
           format: 'github'
@@ -433,9 +433,9 @@ jobs:
         id: zn
         # Pin to the full commit SHA of an Action release v1.10.0 or later.
         # The zn-gate package version is set by version below.
-        uses: usezn/zn@7afaf26124d83ef1327d5287845ed12771bf8523 # v1.19.0
+        uses: usezn/zn@e338ce4e7ea18a39a218dd46253f638f3d20b4c9 # v1.19.1
         with:
-          version: '1.19.0'
+          version: '1.19.1'
           mode: 'both'
           format: 'sarif'
           severity-threshold: 'medium'   # stricter than the default (high)

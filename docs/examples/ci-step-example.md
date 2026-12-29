@@ -22,9 +22,9 @@ jobs:
           persist-credentials: false
       - name: Audit agent configs
         id: zn
-        uses: usezn/zn@7afaf26124d83ef1327d5287845ed12771bf8523 # v1.19.0
+        uses: usezn/zn@e338ce4e7ea18a39a218dd46253f638f3d20b4c9 # v1.19.1
         with:
-          version: '1.19.0'
+          version: '1.19.1'
           mode: audit
           path: '.'
           format: github
