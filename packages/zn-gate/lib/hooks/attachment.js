@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { fileURLToPath } = require('url');
+const { leadsFar, farPlace } = require('../broker/files');
 
 const MAX_BYTES = 20 * 1024 * 1024;
 
@@ -67,6 +68,9 @@ function openAttachment(uri, denialOf) {
     } catch (_) { return { problem: 'its address cannot be read' }; }
     const denied = denialOf(file);
     if (denied) return { denied };
+    // Looking it up could open a connection, or wait for a computer that does not answer. A share the session works in is read.
+    const far = leadsFar(file);
+    if (far !== null) return { problem: 'it is on ' + farPlace(far) + ', where zn does not look files up' };
     try {
       const st = fs.statSync(file);
       if (st.isDirectory()) return { text: namesIn(file), folder: true };

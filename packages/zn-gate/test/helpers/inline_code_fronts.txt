@@ -1,0 +1,6 @@
+plain
+env
+sudo
+uv run
+timeout 5
+sh -c
