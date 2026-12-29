@@ -46,6 +46,9 @@ A short list of what a pull request needs. Each step points to the section below
 - `packages/zn-gate/`: Node.js SDK, CLI, MCP Server, and stdio Shield proxy. Its only runtime dependency is `age-encryption` (with its `@noble`/`@scure` dependencies) for the secret vault, bundled in the package.
 - `packages/zn-gate-py/`: Python SDK, CLI, and agent framework integrations (Python standard library only).
 - `src/`: legacy Rust gateway (see [docs/rust-core.md](docs/rust-core.md)); not released as a package. CI builds, tests and lints it ([rust.yml](.github/workflows/rust.yml)).
+- `go/`: Go client for the optional zn Cloud API ([docs/go-client.md](docs/go-client.md)).
+- `bench/`: benchmark scripts and results.
+- `assets/brand/`: logo files and README cover.
 
 ## Development Setup
 
