@@ -7,6 +7,11 @@ The SVG diagrams in this directory embed material from the projects below.
 | Inter typeface (subset, embedded as WOFF2) | SIL Open Font License 1.1 | <https://github.com/rsms/inter> |
 | Tabler Icons (robot, shield-lock, plug-connected, cloud, device-laptop, container, world, message, terminal-2, file-text, list-search, eraser, lock, link) | MIT | <https://github.com/tabler/tabler-icons> |
 
+The three isometric pictures (`how-it-works-*.svg` and `architecture-isometric-*.svg` here, and
+`zn-hero-*.svg` in `assets/brand/`) embed no font file. Their text is drawn as outlines of Inter and of
+JetBrains Mono (Copyright 2020 The JetBrains Mono Project Authors, <https://github.com/JetBrains/JetBrainsMono>),
+both under the SIL Open Font License 1.1.
+
 ## Tabler Icons
 
 MIT License

@@ -101,6 +101,12 @@ It should say that your agent is protected.
 
 **Do not run** `npm install -g zn-gate` on the offline computer. npm tries the registry first and waits a long time before it fails. Use the `zn-gate` and `zn` commands from step 2 instead.
 
+## Notes for some systems
+
+**Alpine Linux: install Node.js with the package manager.** The Node.js builds on nodejs.org do not run on Alpine, so run `apk add nodejs npm` instead. Use Alpine 3.21 or later: 3.21 and 3.22 ship Node.js 22, 3.23 and later ship Node.js 24. Alpine 3.20 ships Node.js 20.15, which is too old for the Claude Code plugin. The `npm` package is in the community repository, so if `npm` is not found, make sure the community repository is listed in `/etc/apk/repositories`.
+
+**npm prints an `install-scripts` warning.** It is about zn-gate's postinstall step, and a first install can ignore it: that step only refreshes the hook launchers of an earlier install, and there is nothing to refresh yet. If npm does not run the step when you update (`npm update -g zn-gate`), run `zn hooks install <agent>` again (`zn-gate check` lists any hook that needs it), or install with `npm install -g --allow-scripts=zn-gate` so the step runs.
+
 ## See also
 
 - [First 5 minutes](first-5-minutes.md)
