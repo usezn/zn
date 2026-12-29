@@ -75,7 +75,7 @@ Other cases:
 
   ```bash
   claude plugin marketplace remove usezn
-  claude plugin marketplace add usezn/zn#plugin-v1.19.0
+  claude plugin marketplace add usezn/zn#plugin-v1.19.1
   claude plugin install zn-gate@usezn
   ```
 
