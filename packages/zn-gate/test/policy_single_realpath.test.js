@@ -49,6 +49,7 @@ test('on win32 targetsOf keeps both targets and the native walk', (t) => {
   const dir = tree(t);
   const target = path.join(dir, 'link', 'new.txt');
   let targets;
+  files.farPath(target); // on Windows the first path of a process also asks, once, where Windows is: that is not a walk of this path
   const counts = countRealpaths(() => { targets = files.targetsOf(target, { platform: 'win32', realpath: fs.realpathSync.native }); });
   assert.strictEqual(targets.length, 2);
   assert.strictEqual(targets[0], files.realTargetOf(target));

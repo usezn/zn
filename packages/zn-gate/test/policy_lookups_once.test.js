@@ -24,11 +24,12 @@ const LEVELS = [
 
 /** How many times fn asks the disk about each path. */
 function lookupsOf(fn) {
-  const saved = { existsSync: fs.existsSync, realpathSync: fs.realpathSync };
+  const saved = { existsSync: fs.existsSync, realpathSync: fs.realpathSync, lstatSync: fs.lstatSync };
   const code = path.resolve(__dirname, '..', 'lib') + path.sep; // node resolves the files of the package it loads: not a lookup of the check
   const asked = new Map();
   const count = (name, f) => function (p, ...rest) { const k = name + ' ' + p; if (!String(p).startsWith(code)) asked.set(k, (asked.get(k) || 0) + 1); return f.call(fs, p, ...rest); };
   fs.existsSync = count('exists', saved.existsSync);
+  fs.lstatSync = count('lstat', saved.lstatSync);
   fs.realpathSync = Object.assign(count('realpath', saved.realpathSync), { native: count('native', saved.realpathSync.native) });
   try { fn(); } finally { Object.assign(fs, saved); }
   return asked;
@@ -53,16 +54,18 @@ test('a cd, a .env path and a moved zn folder ask once for each path too', () =>
   }
 });
 
-// On Windows a folder that cannot be read may lead to one that can: there every path is still asked, once.
-const ASKS_ALL = process.platform === 'win32';
-
-test('nothing is asked below a folder that is not there (Windows: each path once)', () => {
+test('nothing is asked below a folder that is not there', () => {
   const gone = path.join(HOME, 'never-there');
   const below = ['a', 'a/b', 'a/b/.git'].map((r) => path.join(gone, r));
+  const sum = (asked, re) => [...asked].filter(([k]) => re.test(k)).reduce((a, [, n]) => a + n, 0);
   const all = () => { for (const p of below) { assert.strictEqual(files.exists(p), false); assert.strictEqual(files.realOf(p, fs.realpathSync), null); assert.strictEqual(files.realOf(p, fs.realpathSync.native), null); } };
-  assert.strictEqual([...lookupsOf(() => files.withLookups(() => { files.exists(gone); all(); })).values()].reduce((a, b) => a + b, 0), ASKS_ALL ? 10 : 1);
-  assert.strictEqual([...lookupsOf(() => files.withLookups(() => { files.realOf(gone, fs.realpathSync.native); all(); })).values()].reduce((a, b) => a + b, 0), ASKS_ALL ? 10 : 1);
-  assert.strictEqual([...lookupsOf(() => { files.exists(gone); all(); }).values()].reduce((a, b) => a + b, 0), 10, 'outside a check every question is asked');
+  for (const first of [() => files.exists(gone), () => files.realOf(gone, fs.realpathSync.native)]) {
+    const asked = lookupsOf(() => files.withLookups(() => { first(); all(); }));
+    assert.deepStrictEqual([...asked].filter(([, n]) => n > 1), []);
+    assert.strictEqual(sum(asked, /^(?:exists|realpath|native) /), 0, 'the names were read one by one: there is nothing more to ask');
+    assert.strictEqual([...asked.keys()].filter((k) => k.startsWith('lstat ' + gone + path.sep)).length, 0);
+  }
+  assert.strictEqual(sum(lookupsOf(() => { files.exists(gone); all(); }), /^(?:exists|realpath|native) /), 10, 'outside a check every question is asked');
 });
 
 test('what is missing below a link is missing below the folder it leads to, and what is there is still asked', (t) => {
@@ -79,8 +82,9 @@ test('what is missing below a link is missing below the folder it leads to, and 
     assert.strictEqual(files.exists(by('data', 'there')), true);
     assert.strictEqual(files.exists(by('data-2')), false);
   }));
-  const again = ASKS_ALL ? ['exists ' + by('data', 'gone'), 'native ' + by('data', 'gone', 'a')] : [];
-  assert.deepStrictEqual([...asked.keys()], ['realpath ' + by('link'), 'exists ' + by('link', 'gone'), ...again, 'exists ' + by('data', 'there'), 'exists ' + by('data-2')]);
+  assert.deepStrictEqual([...asked].filter(([, n]) => n > 1), []);
+  assert.deepStrictEqual([...asked.keys()].filter((k) => !k.startsWith('lstat ')), ['realpath ' + by('link'), 'exists ' + by('data', 'there')]);
+  assert.strictEqual(asked.has('lstat ' + by('data', 'gone', 'a')), false);
 });
 
 test('a folder that is there, a name that only starts the same, a .. and an error that is not "not there" are still asked', (t) => {
@@ -122,10 +126,13 @@ test('the next command asks the disk again: a link made in between is followed',
 test('what was looked up is dropped when a check ends, also with an error, and is kept inside it', () => {
   const p = path.join(HOME, 'never-there', 'a');
   const twice = () => { files.realTargetOf(p); files.realTargetOf(p); };
-  const times = (asked) => Math.max(...asked.values());
+  const times = (asked) => Math.max(...[...asked].filter(([k]) => !k.startsWith('lstat ')).map(([, n]) => n), 0);
+  const links = (asked) => Math.max(...[...asked].filter(([k]) => k.startsWith('lstat ')).map(([, n]) => n));
   assert.strictEqual(times(lookupsOf(twice)), 2, 'outside a check nothing is kept');
-  assert.strictEqual(times(lookupsOf(() => files.withLookups(twice))), 1);
-  assert.strictEqual(times(lookupsOf(() => files.withLookups(() => { files.withLookups(twice); twice(); }))), 1, 'a check inside a check shares it');
+  assert.ok(links(lookupsOf(twice)) > 1);
+  assert.strictEqual(links(lookupsOf(() => files.withLookups(twice))), 1);
+  assert.ok(times(lookupsOf(() => files.withLookups(twice))) <= 1);
+  assert.strictEqual(links(lookupsOf(() => files.withLookups(() => { files.withLookups(twice); twice(); }))), 1, 'a check inside a check shares it');
   assert.throws(() => files.withLookups(() => { throw new Error('stopped'); }), /stopped/);
   assert.strictEqual(times(lookupsOf(twice)), 2, 'nothing is left after an error');
 });

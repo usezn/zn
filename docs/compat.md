@@ -50,7 +50,7 @@ The agent versions named here are kept in one file, [`packages/zn-gate/lib/agent
 - **Claude Code, Codex CLI and OpenCode:** end-to-end runs with the agent itself, with 0 secret values sent to the model provider (see the table below). Codex CLI 0.163.0 and OpenCode 1.19.3 also ran end to end on Windows Server 2022.
 - **Gemini CLI 0.64.0 and GitHub Copilot CLI 1.0.98:** end-to-end runs against a scripted model provider, with 0 secret values sent. On Windows Server 2022 (PowerShell 5.1) the Gemini CLI hooks were verified to block reads of `.env` files.
 - **GitHub Copilot in VS Code:** documented, not tested in the app. VS Code's documentation says VS Code, the GitHub Copilot app and Copilot CLI share one hook harness and format, and lists the two folders zn writes to; the end-to-end run above is with Copilot CLI, not inside VS Code (details in the Copilot entry below and on the [VS Code page](editors/vscode.md)).
-- **Cursor:** no end-to-end run, because Cursor has no CLI with hooks to drive. On Windows Server 2022 (PowerShell 5.1) its hooks were verified to block reads of `.env` files, and the install steps (install, hook install, check, uninstall) also ran end to end there with zn-gate 1.19.0 (27 November 2026); the Cursor app itself has not been tested.
+- **Cursor:** no end-to-end run, because Cursor has no CLI with hooks to drive. On Windows Server 2022 (PowerShell 5.1) its hooks were verified to block reads of `.env` files, and the install steps (install, hook install, check, uninstall) also ran end to end there (27 November 2026); the Cursor app itself has not been tested.
 - **Clean install and Windows smoke test:** a clean install on Linux ran the hooks of Claude Code, Codex CLI and Cursor. A smoke test on Windows, as an administrator and as a standard user, ran the hooks of all eight agents.
 - **OpenCode 2.x:** not covered. OpenCode 2.x does not run plugins written for 1.x, and zn-gate's OpenCode plugin is one of them: in our run on OpenCode 2.6.1 (17 December 2026) OpenCode refused to load it and the fake secret values reached the model provider. The tested version stays 1.19.3. See [OpenCode](editors/opencode.md#opencode-2x).
 - **Desktop apps:** the Claude desktop app, the Cursor app, the Antigravity app and IDE, and the OpenCode desktop app have not been tested end to end yet. Anthropic's documentation says the Claude desktop app uses the same hooks as the Claude Code CLI, and Google's documentation lists the same hook files for the Antigravity app, IDE and CLI, so the hooks zn installs apply there too.
@@ -83,6 +83,8 @@ If the launcher script itself cannot start (it was deleted, it is no longer exec
 When a check runs out of time or fails, every agent gets the same next step: try again, and if it keeps happening, run `zn-gate check`. OpenCode: if the zn hook cannot start (for example the Node.js it was installed with is gone), the blocked call says so in plain words and gives the repair step (`zn-gate check`, then `zn hooks install opencode`).
 
 The agents' plugin folders and plugin state count as hook configuration too: an installed plugin runs its hooks, so the agent can read these files but not write, delete or move them. That is `~/.claude/plugins/` (with `installed_plugins.json`; also under `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_PLUGIN_CACHE_DIR`), `~/.codex/plugins/` (also under `CODEX_HOME`), `~/.cursor/plugins/`, `~/.zcode/cli/plugins/`, Antigravity's `~/.gemini/config/plugins/`, `~/.gemini/antigravity-cli/plugins/`, `~/.gemini/config/config.json` and the `.agents/plugins/` folder at the root of a project. The folders `~/.zcode`, `~/.zcode/cli`, `~/.gemini`, `~/.gemini/config` and `~/.gemini/antigravity-cli` cannot be removed, moved or created as such; the other files in them stay writable. These folders are protected in your home folder (and under `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `CLAUDE_CODE_PLUGIN_CACHE_DIR`), not in a project: a project's own `.gemini/` or `.claude/plugins/` stays writable. They are also protected at their real place when the configuration folder or the plugin folder is a link to another folder (for example a `~/.claude` kept in a dotfiles folder). The same holds, as for `~/.zn`, when the home folder or the project is reached through a link, after a `cd` into the home folder, and when a variable that is not set, a command substitution or another user's `~name` comes in front of these paths.
+
+Since 1.19.1 a settings file is also protected in three more ways of writing it: a redirection joined to its name (`cat <x>.claude/settings.json`), its name joined to an option (`sort -o.claude/settings.json x`), and a file copied, moved or linked into a settings folder under the name it has (`cp settings.json .gemini/`). Some commands that only leave such a folder out are refused too, with or without a space after the option: `zip -x.claude/*`, `tree -I.claude`, `git clean -e.claude`. What is not seen is listed in the [threat model](threat-model.md).
 
 Tool output is checked within fixed limits so that the check always finishes before the agent's own hook
 timeout: 8 MiB of plain text (about 5 MiB of a normal colored log, and about 1 MiB of text that has both
@@ -666,7 +668,9 @@ installs, and the plugins keep a plain command. Agent by agent:
 - **Codex CLI**: with a user install, tool calls, prompts and permission
   requests are blocked, and after a tool has run zn only warns. A project
   install does the same. With the plugin or older hooks, Codex reports a hook
-  failure and carries on: tool calls and prompts go ahead unchecked.
+  failure and carries on: tool calls and prompts go ahead unchecked. A tool call whose
+  hook does not answer in time is blocked by Codex 0.173.0 or later with hooks installed
+  by zn-gate 1.19.1 or later (they carry `onFailure: "block"`); otherwise it goes ahead.
 - **Cursor**: with a user install, shell commands, MCP calls, file reads,
   prompts and `preToolUse` calls (Write, Delete, Grep) are blocked, and after a
   tool has run zn only warns. A project install does the same. With the
@@ -786,6 +790,24 @@ A tool that an adapter reports only as a generic file access (some Gemini CLI, C
   The Codex `Stop` event is the exception: zn never blocks it, because exit code 2 would
   make Codex continue the answer. It reports the problem on stderr, and a failure inside
   zn prints a warning instead.
+
+- **A path on another computer is judged by its name.** zn does not look up
+  `\\server\share`, `//server/share` or `/net/server` before a call is approved, because
+  a computer that does not answer would hold the hook past the agent's time limit (since 1.19.1).
+  A `.env` file, a key file or a pattern there is refused and a search there asks; other files
+  are allowed as anywhere else. The shares of your home folder, of the project and of the folder
+  zn is installed in are looked up. On Windows a drive letter counts as another computer unless it is the
+  drive of Windows, of your account, of the project, of zn or of Node.js, so a second disk does too, also
+  when `ZN_HOME` or another variable names it. A command that puts a link on such a place is refused (`ln`,
+  `mklink`, `New-Item`, `fsutil`, `subst`, a link moved or copied there), because zn would not see where it
+  leads. Limit: zn does not follow a link that is on such a place: one that was there before, one that another
+  program makes, one inside a folder moved there, or one that the owner of the other computer put there. A file
+  there that is a link to a protected file of this computer is judged by the name of the link, and so is a drive
+  letter that already stands for a folder of this computer. In 1.19.0 these were followed. A
+  project or home folder that is itself on another computer can still make the check late, and so can a
+  Linux or macOS folder where a network disk is mounted under a local name. The same goes for a `TEMP`, `TMP` or
+  `TMPDIR` folder, or a `PATH` entry, that names another computer: the program that starts the hook uses them
+  before the hook runs.
 
 - **The unlocked vault answers any program of your user.** A command the
   agent runs can ask the vault daemon for a stored secret by name; the
