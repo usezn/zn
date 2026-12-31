@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-22.6"
+COMMAND_RULES_VERSION = "2026-12-22.7"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -859,6 +859,8 @@ def _decode_ansi_c(cmd: str) -> str:
 
     def esc(m: "re.Match[str]") -> str:
         x = m.group(1)
+        if x in ("x", "u", "U"):
+            return ""  # no digits: left out, as the Node.js check does, so a word written around it is still read
         if x[0] in "xuU":
             n = int(x[1:], 16)
             return chr(n) if n <= 0x10FFFF else ""

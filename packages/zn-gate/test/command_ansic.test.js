@@ -54,6 +54,9 @@ const BENIGN = [
   "grep $'\\t' notes.txt",
   "git commit -m $'Fix curl handling\\n\\nNo more sh pipes'",
   "echo $'\\x63url' | wc -c",
+  "echo $'\\xm'",
+  "echo $'\\u' $'\\U'",
+  "printf '%s' $'C:\\users'",
   "echo $'\\x72m -rf ~'",
   "printf '%s' $'rm -rf /'",
   "echo $'\\x72m' -rf ~",
@@ -76,6 +79,10 @@ test('ANSI-C quoted words in a recursive delete of the root or home are read lik
 
 test('a literal $\'...\' as data, and the benign controls, stay allowed', () => {
   for (const c of BENIGN) assert.equal(checkCommand(c).verdict, 'allow', c);
+});
+
+test('an escape without digits does not hide the word around it', () => {
+  for (const c of ["r$'\\x'm -rf ~", "$'\\x72\\u'm -rf /"]) assert.equal(checkCommand(c).rule, 'destructive:rm_root_home', c);
 });
 
 test('a command built from a variable assigned earlier on the same line is read', () => {
