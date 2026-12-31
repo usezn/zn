@@ -170,8 +170,19 @@ It is not a sandbox:
 
 ## What leaves your machine
 
-Nothing. The hooks and the scrubber run locally and make no network
-requests. zn-gate also has an optional cloud prompt analysis (`zn analyze`,
+Nothing by default. The hooks and the scrubber run locally and make no network
+requests unless you turn on one of these two settings in your own
+`~/.zn/config.json`:
+
+- **Cloud check of tool output (Claude Code only):**
+  `{"hooks": {"cloudCheckToolOutput": true}}`, and only after `zn-gate connect`.
+  A sample of web, MCP and shell results (at most 16 KiB each), with the secrets
+  and personal data zn-gate detects replaced first, goes to `api.usezn.com`. [What is sent](https://github.com/usezn/zn/blob/v1.19.1/docs/local-checks-and-api-data.md).
+- **Online package check:** `{"hooks": {"packageInstallCheck": "online"}}`. The
+  name of a package your agent is about to install goes to its public registry
+  (npm or PyPI). [What is sent](https://github.com/usezn/zn/blob/v1.19.1/docs/package-install-check.md#what-leaves-your-computer).
+
+zn-gate also has an optional cloud prompt analysis (`zn analyze`,
 enabled only with `ZN_CLOUD=1` and an API key, sending prompt text with
 secrets redacted first); the plugin's hooks never use it. Before version
 1.14.0 the plugin also started a `zn-gate` MCP server, which used an optional

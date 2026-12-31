@@ -30,7 +30,12 @@ In Claude Code, type `/plugin`, open the **Installed** tab, pick zn-gate and cho
 
 ## What leaves your machine
 
-Nothing. The hooks run locally and make no network requests. See https://usezn.com/privacy
+Nothing by default. The hooks run locally and make no network requests unless you turn on one of these two settings in your own `~/.zn/config.json`:
+
+- **Cloud check of tool output:** `{"hooks": {"cloudCheckToolOutput": true}}`, and only after `zn-gate connect`. A sample of web, MCP and shell results (at most 16 KiB each), with the secrets and personal data zn-gate detects replaced first, goes to `api.usezn.com`. [What is sent](https://github.com/usezn/zn/blob/v1.19.1/docs/local-checks-and-api-data.md).
+- **Online package check:** `{"hooks": {"packageInstallCheck": "online"}}`. The name of a package Claude is about to install goes to its public registry (npm or PyPI). [What is sent](https://github.com/usezn/zn/blob/v1.19.1/docs/package-install-check.md#what-leaves-your-computer).
+
+See https://usezn.com/privacy
 
 ## What a scanner may flag, and why
 
@@ -40,7 +45,7 @@ Automated checks of this plugin can report the items below. None of them runs on
 - **Fields in `plugin.json`.** `icon`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl` and `termsOfServiceUrl` are the directory listing fields of the plugin reference: Claude Code does not read them and the directory does. Versions of `claude plugin validate` before 2.1.281 report them as unknown fields.
 - **Download-and-run text** (`curl ... | sh` and similar). It appears in zn-gate's own detection rules, which exist to flag and block such commands when an agent writes one. The plugin downloads, installs and runs nothing: its launcher only reads the files in this repository. The package's own README is not included.
 - **Package manager settings.** The setup guide of the zn-gate command line tool (`lib/init-guide.js`, which prints `npm config set prefix ...` advice) is not part of the plugin: it belongs to `zn-gate init`, which the plugin never runs, so the build leaves it out.
-- **Credentials.** zn-gate recognises secret values and the names of credential files (for example `.env` or an AWS credentials file) in order to keep them out of what is sent to the model and to block tool calls that read or send them. The plugin does not ask for, store or send any credential, makes no network requests, passes no environment variable to any server, and declares no `userConfig`. The BLS and BN254 curves of the bundled cryptography library, which nothing here uses, are left out.
+- **Credentials.** zn-gate recognises secret values and the names of credential files (for example `.env` or an AWS credentials file) in order to keep them out of what is sent to the model and to block tool calls that read or send them. The plugin does not ask for, store or send any credential, makes no network requests by default (see [What leaves your machine](#what-leaves-your-machine)), passes no environment variable to any server, and declares no `userConfig`. The BLS and BN254 curves of the bundled cryptography library, which nothing here uses, are left out.
 
 ## How the code you run is checked
 
