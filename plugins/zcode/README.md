@@ -6,7 +6,8 @@ zn-gate 1.19.1 as a ZCode plugin: it checks every tool call and prompt for secre
   or handle the vault, MCP calls that would send a secret to a server, and prompts that contain a secret.
 - Keeps working when ZCode's own hooks switch (`hooks.enabled`) is off: ZCode runs the hooks of a plugin whatever
   that switch says. This is the main reason to use the plugin instead of `zn hooks install zcode`.
-- No account and no API key. Nothing is sent over the network.
+- No account and no API key. Nothing is sent over the network by default. If you set `hooks.packageInstallCheck` to `"online"`
+  in `~/.zn/config.json`, the name of a package the agent is about to install goes to its public registry (npm or PyPI).
 - Ships its own copy of zn-gate (`vendor/zn-gate`). `scripts/zn-launch.js` checks it against
   `scripts/zn-gate.lock.json` (SHA-256 of every file of the published release) on every call and fails closed.
   ZCode does not install npm packages, so there is no `node_modules` to go missing.
