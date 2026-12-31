@@ -25,6 +25,7 @@ One page with every `zn-gate` command, its most useful flags and one example. Ev
 | [`analyze`](cli.md#analyze) | `--key`, `--stage`, `--url`, `--long-input`, `--local-only`, `--verbose`, `--json` | `zn-gate analyze "Summarize this file"` |
 | [`pins`](cli.md#pins) | `approve <server>`, `approve --all` | `zn-gate pins` |
 | [`pins approve`](cli.md#pins-approve) | `--all` | `zn-gate pins approve --all` |
+| [`canary`](cli.md#canary) | `create`, `status`, `remove`, `--path` | `zn-gate canary status` |
 
 ## Secrets and the vault
 
@@ -72,7 +73,7 @@ Commands that add, change or remove a value need an interactive terminal. A valu
 
 | Command | Useful flags | Example |
 |---|---|---|
-| [`evidence`](cli.md#evidence) | `--verify`, `--ui`, `--port`, `--export`, `--format`, `--output`, `--manifest`, `--include-preview`, `--tail`, `pack --out DIR` (with `--format jsonl\|ocsf`, `--since`, `--until`, `--include-preview`), `pack --check DIR` | `zn-gate evidence --verify`, `zn-gate evidence pack --out DIR` |
+| [`evidence`](cli.md#evidence) | `--verify`, `--ui`, `--port`, `--export`, `--format`, `--output`, `--manifest`, `--include-preview`, `--tail`, `pack --out DIR` (with `--format jsonl\|ocsf`, `--since`, `--until`, `--include-preview`), `pack --check DIR` (aliases `logs`, `export`) | `zn-gate evidence --verify`, `zn-gate evidence pack --out DIR` |
 | [`why`](cli.md#why) | `<id>` (optional) | `zn-gate why` |
 | [`stats`](cli.md#stats) | `--days`, `--json` | `zn-gate stats --days 30` |
 | [`stats share`](cli.md#stats-share) | `on`, `off`, `status`, `show` | `zn-gate stats share status` |
