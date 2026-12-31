@@ -669,6 +669,50 @@ mod tests {
     }
 
     #[test]
+    fn quotes_and_escapes_are_read_like_the_shell_does() {
+        // `$'...'` is decoded, also with a quote inside; between double quotes it is plain text
+        assert_eq!(one(r"printf $'\x6cs' | sh"), vec!["ls"]);
+        assert_eq!(one(r"printf $'a\'b' | sh"), vec!["a'b"]);
+        assert_eq!(one(r#"printf "a$'b'" | sh"#), vec!["a$'b'"]);
+        // between double quotes a backslash stays before most letters
+        assert_eq!(one(r#"printf "\x6cs" | sh"#), vec!["ls"]);
+        // inside backticks two backslashes are one
+        assert_eq!(one(r"x=`echo -e '\\x6cs'`"), vec!["ls"]);
+        assert_eq!(one(r"x=`printf 'a\$b'`"), vec!["a$b"]);
+        // an escaped quote does not end the string, so the `)` after it does not close the substitution
+        assert_eq!(one(r#"x=$(printf "a\")b")"#), vec!["a\")b"]);
+        // a line that ends in the middle of a string or a redirection
+        assert!(one(r"printf $'a\").is_empty());
+        assert!(one("printf 'a' >").is_empty());
+    }
+
+    #[test]
+    fn what_follows_a_substitution_or_a_background_command_is_read_on_its_own() {
+        assert_eq!(one("x=$(printf 'a'); printf 'b' | sh"), vec!["a", "b"]);
+        assert_eq!(one("x=$(printf 'a'); printf 'b'"), vec!["a"]);
+        assert!(one("printf 'a' & ls | sh").is_empty());
+        assert!(one("printf 'a' &> notes.txt | sh").is_empty());
+    }
+
+    #[test]
+    fn the_script_of_a_shell_or_eval_is_found_after_other_words() {
+        assert_eq!(one("bash abc -c 'printf a | sh'"), vec!["a"]);
+        assert_eq!(one("bash --posix -c 'printf a | sh'"), vec!["a"]);
+        assert_eq!(one("eval 'printf a | sh'"), vec!["a"]);
+        assert!(one("eval; printf a").is_empty());
+    }
+
+    #[test]
+    fn nesting_and_length_have_a_limit() {
+        let nested = |n: usize| format!("{}printf a{}", "$(".repeat(n), ")".repeat(n));
+        assert_eq!(one(&nested(usize::from(MAX_DEPTH))), vec!["a"]);
+        assert!(one(&nested(usize::from(MAX_DEPTH) + 1)).is_empty());
+        let long = |n: usize| one(&format!("printf {} | sh", "a".repeat(n))).len();
+        assert_eq!(long(MAX_DECODED), 1);
+        assert_eq!(long(MAX_DECODED + 1), 0);
+    }
+
+    #[test]
     fn newline_escape_is_a_real_line_break() {
         assert_eq!(one("printf 'ls\\nrm x' | sh"), vec!["ls\nrm x"]);
     }
