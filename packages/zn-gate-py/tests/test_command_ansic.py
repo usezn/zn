@@ -55,6 +55,9 @@ BENIGN = [
     "rm -rf $'build\\x2fout'",
     "$'\\x72m' -f notes.txt",
     "git commit -m $'Never run rm -rf /\\n'",
+    "echo $'\\xm'",
+    "echo $'\\u' $'\\U'",
+    "printf '%s' $'C:\\users'",
 ]
 
 
@@ -69,6 +72,10 @@ class CommandAnsiC(unittest.TestCase):
 
     def test_rm_root_home(self):
         for c in RM:
+            self.assertEqual(check_command(c).rule, "destructive:rm_root_home", c)
+
+    def test_an_escape_without_digits_does_not_hide_the_word_around_it(self):
+        for c in ("r$'\\x'm -rf ~", "$'\\x72\\u'm -rf /"):
             self.assertEqual(check_command(c).rule, "destructive:rm_root_home", c)
 
     def test_data_and_benign_stay_allowed(self):
