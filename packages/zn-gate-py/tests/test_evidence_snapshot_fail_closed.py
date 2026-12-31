@@ -61,7 +61,7 @@ def test_copy_fails_never_reads_live_file(tmp_path, monkeypatch, fmt):
     monkeypatch.setattr(builtins, "open", fake_open)
     res = export_evidence_ledger(str(p), fmt)
     assert res["read_error"] is True and res["valid"] is False
-    assert "Cannot read the evidence log" in res["error"] and res["total"] == 0
+    assert "Cannot make a private copy of the evidence log" in res["error"] and res["total"] == 0
     assert "example_tool" not in res["content"]
 
 

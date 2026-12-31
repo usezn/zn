@@ -17,6 +17,7 @@ One row per exit code. The source column names the function in the code that ret
 | `64` | Wrong usage for the run and secrets commands. | `run`, `secret`, `env`, `hooks`, `vault log` (see [secrets and the vault](#secrets-and-the-vault)). | Check the command name and options in the [command line reference](cli.md), then run it again. | `runBroker` in `lib/broker/run.js`, `dispatch` in `lib/broker/cli.js` |
 | `77` | zn refused on purpose: a value was not shown, or the action was not allowed or not approved. | `run`, `secret`, `env`, `hooks`, `vault log` (see [secrets and the vault](#secrets-and-the-vault)). | If the action is needed, the user runs it in their own terminal. | `runBroker` in `lib/broker/run.js`, `dispatch` in `lib/broker/cli.js` |
 | `127` | The program that `run` was asked to start was not found. | `run` | Check the program name and that it is on your PATH, then run the command again. | `runBroker` in `lib/broker/run.js` |
+| `141` | The output pipe was closed before `evidence export` finished writing to standard output, for example with `\| head`. | `evidence export` (npm and Python) | Nothing to fix: it is how a shell reports a reader that stopped early. Write to a file with `--output` to keep the whole export. | `bin/cli.js` and `zn_gate/cli.py` |
 
 zn-gate does not return `126`. A command that zn-gate starts ends with its own code when it stops, for example 143 or 137 after a time limit (see the `ZN_RC` handling in `lib/agents/launcher.js`).
 

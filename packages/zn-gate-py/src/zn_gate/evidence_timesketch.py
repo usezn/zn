@@ -400,9 +400,11 @@ def ledger_snapshot(file_path: str, tmp_dir: Optional[str] = None, prefix: str =
     chain check and everything built from it read the same bytes even if the log changes meanwhile.
     A log that does not exist is yielded as it is: the check then reports it as empty. Any other
     failure (cannot open or copy, the log got shorter while it was copied, the log was replaced)
-    raises EvidenceLedgerError: the live file is never read instead, as in the npm package.
+    raises EvidenceLedgerError: the live file is never read instead, as in the npm package's pack.
     The copy goes in a new private folder (0700) in zn's own folder (<folder of the log>/tmp), or inside
-    tmp_dir when one is given; see private_work_dir."""
+    tmp_dir when one is given; see private_work_dir. A failure to make or write the copy (for example a
+    read-only zn folder) is reported as a write failure ("Cannot make a private copy ..."), not as a
+    read failure, and nothing is exported."""
     try:
         src = open_regular(file_path)
     except FileNotFoundError:
@@ -414,7 +416,7 @@ def ledger_snapshot(file_path: str, tmp_dir: Optional[str] = None, prefix: str =
         try:
             work_dir = tempfile.mkdtemp(prefix=prefix, dir=tmp_dir) if tmp_dir else private_work_dir(file_path, prefix)
         except OSError as e:
-            raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+            raise EvidenceLedgerError(f"Cannot make a private copy of the evidence log: {e.strerror or e}") from e
         try:
             copy = os.path.join(work_dir, "evidence.jsonl")
             try:
@@ -422,7 +424,10 @@ def ledger_snapshot(file_path: str, tmp_dir: Optional[str] = None, prefix: str =
                 with open(copy, "xb") as dst:
                     left = size
                     while left > 0:
-                        data = src.read(min(256 * 1024, left))
+                        try:
+                            data = src.read(min(256 * 1024, left))
+                        except OSError as e:
+                            raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
                         if not data:
                             raise EvidenceLedgerError(
                                 "Cannot read the evidence log: the log got shorter while it was read")
@@ -432,7 +437,8 @@ def ledger_snapshot(file_path: str, tmp_dir: Optional[str] = None, prefix: str =
                     raise EvidenceLedgerError(
                         "Cannot read the evidence log: the log got shorter while it was read")
             except OSError as e:
-                raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+                # Reading the log has its own handler above, so what is left is the copy: opening or writing it.
+                raise EvidenceLedgerError(f"Cannot make a private copy of the evidence log: {e.strerror or e}") from e
             if not _same_file(src.fileno(), file_path):
                 raise EvidenceLedgerError(
                     "Cannot read the evidence log: the log was replaced while it was read")
