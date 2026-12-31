@@ -31,9 +31,25 @@ Please include detailed reproduction steps, proof-of-concept payloads or scripts
 
 Do not paste secrets into a report. Leave out your `.env` files, the vault files in `~/.zn/vault/` (`secrets.age`, the per-project `<32 hex characters>.age` files and, on a computer with no system keychain, `identity.age`), the session key `~/.zn/run/session.key`, and credential files such as `~/.aws/credentials`, `~/.netrc` and `~/.kube/config`. The output of `zn-gate check --json` has no secret values and is safe to include. The full list of files zn-gate keeps is in [Files and folders](docs/files-and-folders.md).
 
+### What we accept
+
+We accept a report when it shows, with steps that we can repeat, what an attacker gains that they did not have before.
+
+We close these without a reply:
+
+* Reports with no working proof, or that only describe a theory or a best practice.
+* Reports that need the attacker to already have the victim's session, account or device, unless the report shows that a protection we document does not hold in that case.
+* Behavior that our documentation describes, or that it does not promise to prevent, with no impact shown.
+
+A secret format or an attack wording that zn does not recognize yet is a detection improvement. We fix it and note it in the changelog, with no advisory and no Hall of Fame entry, unless it defeats a documented protection with Medium or higher impact.
+
+You may use AI tools, but you must have repeated the result yourself. Severity is ours to decide. Follow-up messages with no new evidence do not change the result or the order. We assess reports that meet these rules within 48 hours.
+
+These rules apply to reports received from the day they were published here. Entries and results from before that day stay.
+
 ### Reporting a hook bypass
 
-A hook bypass is a tool call that zn-gate should have stopped, or a secret it should have hidden, but did not. Report it privately, the same way as any other vulnerability (see above). To let us reproduce it quickly, include:
+A hook bypass is a tool call that zn-gate should have stopped, or a secret it should have hidden, but did not. Report it privately, the same way as any other vulnerability (see above). A secret format or an attack wording that zn does not recognize yet is handled as a detection improvement, as described in [What we accept](#what-we-accept). To let us reproduce it quickly, include:
 
 * The agent you used and its version.
 * The zn-gate version, from `zn-gate version`, and how you installed it (npm, PyPI or a plugin).
@@ -54,16 +70,15 @@ The project has a single maintainer today (see [MAINTAINERS.md](MAINTAINERS.md))
 
 | Step | Target |
 | --- | --- |
-| Acknowledge your report (first human response) | within 24 hours |
-| Initial assessment: validity and severity (CVSS) | within 48 hours |
+| Initial assessment: validity and severity (CVSS), for reports that meet the rules under [What we accept](#what-we-accept) | within 48 hours |
 | Fix released, critical or high severity | within 30 days |
 | Fix released, medium or low severity | within 90 days |
 
-We keep you updated at least every 14 days until the issue is resolved, and tell you if a target will be missed and why.
+For accepted reports, we keep you updated at least every 14 days until the issue is resolved, and tell you if a target will be missed and why.
 
 ### Out of scope
 
-These reports are not accepted as vulnerabilities:
+These reports are not accepted as vulnerabilities (see also [What we accept](#what-we-accept)):
 
 * Denial of Service (DoS/DDoS) attacks
 * Social engineering or phishing targeting zn personnel
@@ -104,8 +119,10 @@ Starting with the first release after 1.5.0-beta.1, the npm and PyPI packages ar
 
 We consider security research conducted in accordance with this policy to be authorized. If you make a good-faith effort to avoid privacy violations, data destruction, and service interruption, we commit to:
 * Not pursuing legal action against you.
-* Working with you transparently to understand and validate the issue.
-* Publicly acknowledging your contribution (unless you prefer anonymity).
+* For an accepted report, working with you transparently to understand and validate the issue.
+* Crediting you in the advisory when your report leads to one (unless you prefer anonymity).
+
+This holds whether or not we accept your report.
 
 ---
 
@@ -127,7 +144,7 @@ We gratefully acknowledge independent security researchers who have helped prote
 * It shows a security impact we can reproduce: on confidentiality, integrity or availability, or a security control of zn that does not work as its documentation says.
 * Its severity is Medium or higher (CVSS 3.1 base score of 4.0 or more).
 
-Informational reports and hardening suggestions without a demonstrated impact are thanked in the changelog and the release notes, not here. Entries listed before 18 December 2026 stay as they are.
+Informational reports and hardening suggestions without a demonstrated impact are not listed here. Entries listed before 18 December 2026 stay as they are.
 
 ---
 
@@ -176,5 +193,5 @@ Informational reports and hardening suggestions without a demonstrated impact ar
 2. **Report privately** through [GitHub private vulnerability reporting](https://github.com/usezn/zn/security/advisories/new), or by email to [security@usezn.com](mailto:security@usezn.com) if you cannot use GitHub. Do not open a public issue or pull request.
 3. **Include** the affected version, component or commit, detailed reproduction steps, and any proof of concept. Testing against local Docker containers or isolated test accounts is strongly encouraged.
    * Do not send real secrets, live credentials, API keys, personal data or customer data. Use placeholder or revoked values in proofs of concept, and redact logs.
-4. **Expect** an acknowledgement and an initial assessment within the targets above, and an update at least every 14 days (see [What to expect](#what-to-expect)). The advisory credits you unless you prefer to stay anonymous (see [Coordinated Disclosure](#coordinated-disclosure)).
+4. **Expect**, for a report that meets the rules under [What we accept](#what-we-accept), an initial assessment within the target above, and, once it is accepted, an update at least every 14 days (see [What to expect](#what-to-expect)). The advisory credits you unless you prefer to stay anonymous (see [Coordinated Disclosure](#coordinated-disclosure)).
 5. **Cite an advisory** by its GHSA id and URL, in the form `https://github.com/usezn/zn/security/advisories/GHSA-xxxx-xxxx-xxxx`, for example `GHSA-rf3f-ppm5-3xrx`, the published advisory for `zn run` on Windows listed above. Cite the CVE id too once GitHub assigns one to the advisory.
