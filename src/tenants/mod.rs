@@ -26,6 +26,8 @@ pub enum TenantRole {
 }
 
 impl TenantRole {
+    /// Reads a role name in any letter case. A name that is not a role is
+    /// `Blocked`: a damaged or mistyped value never grants access.
     pub fn parse(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "superadmin" => TenantRole::SuperAdmin,
@@ -33,7 +35,7 @@ impl TenantRole {
             "user" => TenantRole::User,
             "viewer" => TenantRole::Viewer,
             "blocked" => TenantRole::Blocked,
-            _ => TenantRole::User,
+            _ => TenantRole::Blocked,
         }
     }
 
@@ -46,6 +48,21 @@ impl TenantRole {
             TenantRole::Blocked => "blocked",
         }
     }
+}
+
+/// Role of a tenant as stored in the database. One that is not recognised
+/// blocks the tenant and leaves a line in the log that names it.
+fn stored_role(tenant_id: &str, tenant_name: &str, stored: &str) -> TenantRole {
+    let role = TenantRole::parse(stored);
+    if role == TenantRole::Blocked && !stored.eq_ignore_ascii_case("blocked") {
+        tracing::warn!(
+            "Tenant {:?} (id {}) has an unknown role {:?} and is blocked; set it to superadmin, admin, user, viewer or blocked",
+            tenant_name,
+            tenant_id,
+            stored
+        );
+    }
+    role
 }
 
 /// Namespace of the super-admin context and of the seeded default
@@ -353,12 +370,15 @@ impl TenantStore {
 
         let tenants = stmt.query_map([], |row: &Row| {
             let role_str: String = row.get(3)?;
+            let id: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let role = stored_role(&id, &name, &role_str);
             Ok(Tenant {
-                id: row.get(0)?,
-                name: row.get(1)?,
+                id,
+                name,
                 namespace: row.get(2)?,
                 api_key: "[REDACTED]".to_string(),
-                role: TenantRole::parse(&role_str),
+                role,
                 created_at: row.get(4)?,
             })
         })?;
@@ -387,11 +407,14 @@ impl TenantStore {
 
         let result = stmt.query_row([api_key_hash], |row: &Row| {
             let role_str: String = row.get(3)?;
+            let id: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let role = stored_role(&id, &name, &role_str);
             Ok(TenantContext {
-                id: row.get(0)?,
-                name: row.get(1)?,
+                id,
+                name,
                 namespace: row.get(2)?,
-                role: TenantRole::parse(&role_str),
+                role,
             })
         });
 
@@ -462,7 +485,39 @@ mod tests {
         assert_eq!(TenantRole::parse("user"), TenantRole::User);
         assert_eq!(TenantRole::parse("viewer"), TenantRole::Viewer);
         assert_eq!(TenantRole::parse("blocked"), TenantRole::Blocked);
-        assert_eq!(TenantRole::parse("unknown"), TenantRole::User); // Default
+        for unknown in ["unknown", "", "blokced", "user ", "super admin"] {
+            assert_eq!(TenantRole::parse(unknown), TenantRole::Blocked);
+        }
+    }
+
+    #[test]
+    fn a_stored_role_that_is_not_recognised_blocks_the_tenant() {
+        let store = setup_test_store();
+        for (stored, expected) in [
+            ("blokced", TenantRole::Blocked),
+            ("", TenantRole::Blocked),
+            ("Viewer", TenantRole::Viewer),
+            ("user", TenantRole::User),
+        ] {
+            let _ = store.create_tenant("Acme", "acme", "fake-acme-key");
+            store
+                .conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE tenants SET role = ?1 WHERE namespace = 'acme'",
+                    [stored],
+                )
+                .unwrap();
+
+            let by_key = store.find_by_api_key("fake-acme-key").unwrap().unwrap();
+            assert_eq!(by_key.role, expected, "by key: {:?}", stored);
+            assert_eq!((&*by_key.name, &*by_key.namespace), ("Acme", "acme"));
+
+            let listed = store.list_tenants().unwrap();
+            let acme = listed.iter().find(|t| t.namespace == "acme").unwrap();
+            assert_eq!(acme.role, expected, "listed: {:?}", stored);
+        }
     }
 
     #[test]
