@@ -37,7 +37,7 @@ Percent-encoded values are read too: `jane.doe%40example.com` in a URL or a form
 
 It looks for the same things the zn-gate scrubber already finds:
 
-- **personal data:** email addresses, international phone numbers (see Limits), bank account numbers (IBAN), card numbers, national ID numbers and social security numbers;
+- **personal data:** email addresses, international phone numbers (see Limits), bank account numbers (IBAN), card numbers, Spanish DNI and NIE numbers and US social security numbers (other national ID numbers are not recognized);
 - **literal secrets:** API keys, tokens, private keys and passwords in URLs, plus any secret you stored in the zn vault.
 
 ## What it does not flag
