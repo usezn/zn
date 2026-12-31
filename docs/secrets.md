@@ -136,7 +136,7 @@ judged as that file.
 
 ### Name, address and username
 
-Besides checksummed personal data (cards, IBAN, national IDs, e-mail, phone), the
+Besides checksummed personal data (cards, IBAN, Spanish DNI and NIE, US SSN, e-mail, phone), the
 scrubber detects three personal fields that have no checksum: a person's name
 (`PERSON_NAME`), a postal address (`POSTAL_ADDRESS`) and a username (`USERNAME`).
 They are matched only when an explicit key sits next to the value, so a bare

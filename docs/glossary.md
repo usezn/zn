@@ -86,7 +86,7 @@ Short meanings of words used in the zn-gate docs.
 
 **Subagent**: a helper agent that another agent starts to do part of a job.
 
-**Personal data**: details about a person, such as an email address, a phone number, an IBAN, a card number or a national ID. zn-gate can ask you before a tool call sends them.
+**Personal data**: details about a person, such as an email address, a phone number, an IBAN, a card number or a national ID number (zn-gate recognizes the Spanish DNI and NIE and the US SSN). zn-gate can ask you before a tool call sends them.
 
 **Protocol version**: the dated edition of the MCP standard that a client and a server agree to use, for example `2025-11-25`. See [Agent compatibility](compat.md).
 
