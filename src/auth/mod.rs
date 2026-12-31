@@ -889,6 +889,7 @@ mod tests {
     const LEGACY_KEY: &str = "legacy-key-for-unit-tests-only";
     const TENANT_KEY: &str = "tenant-key-for-unit-tests-only";
     const BLOCKED_KEY: &str = "blocked-key-for-unit-tests-only";
+    const MISTYPED_KEY: &str = "mistyped-key-for-unit-tests-only";
     const ENCODED_KEY: &str = "enc+key/for=unit-tests-only";
 
     async fn whoami(Extension(t): Extension<TenantContext>) -> String {
@@ -925,6 +926,7 @@ mod tests {
         let store = Arc::new(TenantStore::new(Arc::clone(&conn)).unwrap());
         store.create_tenant("acme", "acme", TENANT_KEY).unwrap();
         store.create_tenant("blk", "blk", BLOCKED_KEY).unwrap();
+        store.create_tenant("typo", "typo", MISTYPED_KEY).unwrap();
         // The same strings as the legacy key and as a valid JWT, registered as
         // tenant keys, show which check runs first.
         store.create_tenant("dup", "dup", LEGACY_KEY).unwrap();
@@ -934,9 +936,9 @@ mod tests {
         store.create_tenant("enc", "enc", ENCODED_KEY).unwrap();
         conn.lock()
             .unwrap()
-            .execute(
-                "UPDATE tenants SET role = 'blocked' WHERE namespace = 'blk'",
-                [],
+            .execute_batch(
+                "UPDATE tenants SET role = 'blocked' WHERE namespace = 'blk';
+                 UPDATE tenants SET role = 'blokced' WHERE namespace = 'typo';",
             )
             .unwrap();
 
@@ -978,8 +980,9 @@ mod tests {
         );
         assert_eq!(call(&url, bearer(&hs512)).await.0, 401);
 
-        // 403: blocked tenant, valid JWT without a usable role.
+        // 403: blocked tenant, stored role that is not a role, valid JWT without a usable role.
         assert_eq!(call(&url, bearer(BLOCKED_KEY)).await.0, 403);
+        assert_eq!(call(&url, bearer(MISTYPED_KEY)).await.0, 403);
         let no_role = token(None, Some("acme"), now() + 600);
         assert_eq!(call(&url, bearer(&no_role)).await.0, 403);
         let global_ns = token(Some(vec!["admin"]), Some("global"), now() + 600);

@@ -165,7 +165,7 @@ Earlier versions used Dilithium3 from the unmaintained PQClean bindings. A Dilit
 Send a key or token in `X-API-Key`, in `Authorization: Bearer <value>` (`Bearer` in any letter case), or (only on `/api/v1/events` and `/mcp/ws`, for SSE and WebSocket clients) in the `api_key` or `token` query parameter, percent-encoded. Prefer the headers: query strings can end up in proxy logs. The value is checked in this order:
 
 1. `ZN_API_KEY`: full access (super-admin). Surrounding whitespace is ignored, an empty or blank `ZN_API_KEY` counts as not set, and an empty or blank key or token never authenticates.
-2. A tenant API key: the tenant's role, scoped to its namespace. Blocked tenants get 403.
+2. A tenant API key: the tenant's role, scoped to its namespace. Blocked tenants get 403, and so does a tenant whose stored role is not one of `superadmin`, `admin`, `user`, `viewer` or `blocked`; the log names it.
 3. A JWT signed with `ZN_JWT_SECRET` (HS256 only; other algorithms and unsigned tokens are rejected). The secret must be at least 32 bytes, or the gateway refuses to start (for example `openssl rand -hex 32`).
 
 JWT claims:
